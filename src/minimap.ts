@@ -28,9 +28,6 @@ function label(text: string) {
 
 export function createMinimap(canvas: HTMLCanvasElement, w: World) {
   const T = w.duration
-  // how the city and the bullet are placed over time (see scene.ts: the frame the 4D object is built in)
-  let shift = (t: number): Vec3 => w.bulletAt(t)
-  let bulletDisp = (_t: number): Vec3 => w.B0
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true })
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
   renderer.setClearColor(0x000000, 0)
@@ -87,14 +84,12 @@ export function createMinimap(canvas: HTMLCanvasElement, w: World) {
 
     const S = 160
     const at = (x: number, z: number, t: number) => {
-      const b = shift(t)
+      const b = w.bulletAt(t)
       return new THREE.Vector3(x - b[0] + w.B0[0], c * t - hw, z - b[2] + w.B0[2])
     }
 
-    // the bullet: a straight line through time when it is the fixed point, its flight path when the city is
-    const bpts: THREE.Vector3[] = []
-    for (let i = 0; i <= S; i++) { const t = (i / S) * T, p = bulletDisp(t); bpts.push(new THREE.Vector3(p[0], c * t - hw, p[2])) }
-    const bl = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(bpts), S, size * 0.012, 8, false)
+    // the bullet: pinned, so a straight line through time
+    const bl = new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(w.B0[0], -hw, w.B0[2]), new THREE.Vector3(w.B0[0], hw, w.B0[2])), 1, size * 0.012, 8, false)
     world.add(new THREE.Mesh(bl, new THREE.MeshBasicMaterial({ color: 0xf97316 })))
 
     // people and cars: each slides past the bullet as the city does
@@ -209,7 +204,6 @@ export function createMinimap(canvas: HTMLCanvasElement, w: World) {
   }
 
   return {
-    setShift(s: (t: number) => Vec3, b: (t: number) => Vec3) { shift = s; bulletDisp = b },
     build,
     update,
     render,

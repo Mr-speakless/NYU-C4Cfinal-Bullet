@@ -102,7 +102,6 @@ export default function App() {
   const [showMap, setShowMap] = useState(true)
   const [follow, setFollow] = useState(false)
   const [ride, setRide] = useState(false)
-  const [bulletFixed, setBulletFixed] = useState(true)
   const [loading, setLoading] = useState<number | string>(0)
 
   useEffect(() => {
@@ -225,11 +224,6 @@ export default function App() {
           : ride
             ? 'You ride beside the bullet: the city — and the space you may roam — streams past you.'
             : 'You stay where you are in the city; the bullet flies on without you.'}>
-          <Field label="Bullet is the fixed point" htmlFor="anchor" right={
-            <Switch id="anchor" checked={bulletFixed} onCheckedChange={(on) => { setBulletFixed(on); scene().setAnchor(on ? 'bullet' : 'city') }} />} />
-          <p className="-mt-2 text-sm text-muted-foreground">{bulletFixed
-            ? 'The 4D object is built around the bullet: the city streams past it, so a tilted slice bends the city and keeps it sliding while time plays.'
-            : 'The city stands still and the bullet flies through it: a tilted slice only bends the bullet\'s path, and nothing else moves.'}</p>
           <Field label="Ride with the bullet" htmlFor="ride" right={
             <Switch id="ride" checked={ride} disabled={follow} onCheckedChange={(on) => { setRide(on); scene().setRide(on) }} />} />
           <Field label="Follow the slice" htmlFor="follow" right={
