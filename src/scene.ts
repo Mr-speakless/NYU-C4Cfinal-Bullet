@@ -120,9 +120,9 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
   const tOf = (w: number) => (w + hw()) / c
   const play = { on: false, dir: 1, speed: 1 }
   let follow = false
-  /** false (default): the camera stays where it is in the city and the bullet flies away from it.
-   *  true: the camera rides along beside the bullet and the city streams past. */
-  let ride = false
+  /** true (default): the camera keeps its place beside the bullet, the centre of the world, and the city
+   *  streams past. false: the camera stays where it is in the city and the bullet flies away from it. */
+  let ride = true
   minimap.build(c)
 
   // start a little behind and beside the bullet, looking at it, at the first moment: it then flies away in front of you
@@ -148,7 +148,7 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
    * slice, so the slice itself does not move; where that is impossible (the slice is edge-on) the camera
    * is simply moved. The camera's moment is also kept inside the animation.
    */
-  function settle() {
+  function settle(limitSpace = false) {
     for (let pass = 0; pass < 6; pass++) {
       // time: past either end there is no city to stand in
       if (Math.abs(cam.w) > hw() + 1e-9) {
@@ -158,6 +158,7 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
           cam = embed(slice, cam, [slice.a[0] * ra, slice.a[1] * ra, slice.a[2] * ra])
         } else cam = { x: cam.x, w: target }
       }
+      if (!limitSpace) { if (Math.abs(cam.w) <= hw() + 1e-9) break; continue }
       const b = world.bulletAt(tOf(cam.w))
       const P: Vec3 = [cam.x[0] + b[0] - B0[0], cam.x[1] + b[1] - B0[1], cam.x[2] + b[2] - B0[2]]
       const Q = clampToPrism(world.cameraSpace, P, BODY)
@@ -170,6 +171,14 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
         cam = embed(slice, cam, [want[0] + slice.a[0] * (along - wa), want[1] + slice.a[1] * (along - wa), want[2] + slice.a[2] * (along - wa)])
       } else cam = { x: [cam.x[0] + want[0], cam.x[1] + want[1], cam.x[2] + want[2]], w: cam.w }
     }
+  }
+
+  /** How far the camera is outside the camera space (0 if inside). */
+  function outsideBy(e: Event4) {
+    const b = world.bulletAt(tOf(e.w))
+    const P: Vec3 = [e.x[0] + b[0] - B0[0], e.x[1] + b[1] - B0[1], e.x[2] + b[2] - B0[2]]
+    const Q = clampToPrism(world.cameraSpace, P, BODY)
+    return Math.hypot(Q[0] - P[0], Q[1] - P[1], Q[2] - P[2])
   }
 
   /** The camera's moment changed from t0: unless riding with the bullet, keep its place in the city. */
@@ -267,7 +276,15 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
     if (mx || my || mz) {
       const len = Math.hypot(mx, my, mz), v = (WALK * (shift() ? RUN : 1) * dt) / len
       const sy = Math.sin(yaw), cy = Math.cos(yaw)
+      const before = cam
       cam = embed(slice, cam, [(mx * cy - mz * sy) * v, my * v, (-mx * sy - mz * cy) * v])
+      // The camera space only limits walking: time passing never pushes you. A step that leaves it slides
+      // along its wall; if the flowing city has already carried the wall past you, you may only walk back in.
+      const out0 = outsideBy(before), out1 = outsideBy(cam)
+      if (out1 > 1e-6) {
+        if (out0 < 1e-6) settle(true)
+        else if (out1 > out0) cam = before
+      }
       dirty = true
     }
 
@@ -368,7 +385,7 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
     emit(now)
   })
 
-  settle()
+  settle(true)
   emit(0, true)
 
 
@@ -406,7 +423,7 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
       slice = makeSlice(angles)
       cam = { x: [...start.x], w: -hw() }
       yaw = start.yaw; pitch = start.pitch
-      settle()
+      settle(true)
       emit(performance.now(), true)
     },
     setPlaying,

@@ -101,7 +101,7 @@ export default function App() {
   const [contours, setContours] = useState(false)
   const [showMap, setShowMap] = useState(true)
   const [follow, setFollow] = useState(false)
-  const [ride, setRide] = useState(false)
+  const [ride, setRide] = useState(true)
   const [loading, setLoading] = useState<number | string>(0)
 
   useEffect(() => {
