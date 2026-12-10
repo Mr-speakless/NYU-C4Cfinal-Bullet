@@ -3,7 +3,7 @@ import { alongNormal, dot, embed, makeSlice, offset, reach } from './slice4d'
 import type { Angles, Event4, Vec3, Vec4 } from './slice4d'
 import { clampToPrism } from './world'
 import type { World } from './world'
-import { FOG, SPOT, bulletMaterial, haloSprite, meshMaterial, pointMaterial, runsOf, sliceUniforms } from './shader'
+import { FOG, SPOT, bulletMaterial, groundMaterial, haloSprite, meshMaterial, pointMaterial, runsOf, sliceUniforms } from './shader'
 import { createMinimap } from './minimap'
 
 // ───────────────────────── config ─────────────────────────
@@ -61,8 +61,14 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
     mesh.frustumCulled = false   // the vertex shader moves everything
     city.add(mesh)
   }
+  // the ground first and opaque, then the glowing buildings on top (additive, no depth writes)
+  const groundCloud = new THREE.Points(world.ground, groundMaterial(uniforms))
+  groundCloud.frustumCulled = false
+  groundCloud.renderOrder = -1
+  city.add(groundCloud)
   const cloud = new THREE.Points(world.points, pointMaterial(uniforms))
   cloud.frustumCulled = false
+  cloud.renderOrder = 1
   city.add(cloud)
   // ───── the spotlight's shadow map. The city is rigid in its own frame, so this is rendered once. ─────
   const shadowTarget = new THREE.WebGLRenderTarget(SHADOW_SIZE, SHADOW_SIZE, { depthBuffer: true })

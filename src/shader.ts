@@ -177,9 +177,23 @@ void main() {
   gl_Position = projectionMatrix * mv;
 }`
 
+const groundFragment = /* glsl */ `
+${fragCommon}
+varying vec3 vColor;
+varying vec3 vWorldP;
+void main() {
+  if (vV < uRange.x - 1e-4 || vV > uRange.y + 1e-4) discard;
+  vec2 c = gl_PointCoord - 0.5;
+  if (dot(c, c) > 0.25) discard;
+  // lit like the solid surfaces: the spotlight from straight above (with shadows), a faint fill elsewhere
+  vec3 col = vColor * (vec3(0.035, 0.04, 0.055) + vec3(1.0, 0.97, 0.92) * 1.15 * spotAt(vWorldP));
+  gl_FragColor = finish(col);
+}`
+
 const pointFragment = /* glsl */ `
 ${fragCommon}
 uniform vec3 uGlow;
+uniform float uGlowMix;
 uniform float uGlowStrength;
 varying vec3 vColor;
 varying vec3 vWorldP;
@@ -188,8 +202,8 @@ void main() {
   vec2 c = gl_PointCoord - 0.5;
   float r2 = dot(c, c);
   if (r2 > 0.25) discard;
-  // fluorescent: the building's own colour pushed towards a cold glow, a little brighter inside the spotlight
-  vec3 col = mix(vColor, uGlow, 0.55) * (1.0 + 1.5 * spotAt(vWorldP));
+  // fluorescent: the building's own texture colour, nudged towards a cold glow, a little brighter inside the spotlight
+  vec3 col = mix(vColor, uGlow, uGlowMix) * 1.25 * (1.0 + 1.5 * spotAt(vWorldP));
   float a = uGlowStrength * (1.0 - r2 * 4.0);
   if (uContours > 0.5) col = contours(col, vTau);
   col *= 1.0 - smoothstep(0.3 * uMaxDist, uMaxDist, vDist);
@@ -245,6 +259,7 @@ export function sliceUniforms(path: THREE.Texture, fps: number) {
     uShadow: { value: null as THREE.Texture | null },
     uShadowTexel: { value: 1 / 2048 },
     uGlow: { value: new THREE.Vector3(0.35, 0.85, 1.0) },
+    uGlowMix: { value: 0.18 },
     uGlowStrength: { value: 0.55 },
     uPxScale: { value: 500 },
   }
@@ -264,6 +279,11 @@ export function pointMaterial(u: SliceUniforms) {
     // additive with no depth writes: overlapping points glow, the meshes still hide what is behind them
     blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
   })
+}
+
+/** The ground: opaque points, lit like the solid surfaces. */
+export function groundMaterial(u: SliceUniforms) {
+  return new THREE.ShaderMaterial({ vertexShader: pointVertex, fragmentShader: groundFragment, uniforms: u })
 }
 
 export function bulletMaterial(map: THREE.Texture | null) {

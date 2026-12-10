@@ -17,9 +17,14 @@ import { subdivide } from './subdivide'
 
 export const BULLET_NAME = 'tripo_node_03e5853e'
 export const POINT_CLOUD_NAME = 'PointCloud'
-/** Surface points per square metre for the point-cloud buildings (capped, see POINTS_MAX). */
+/** Surface points per square metre for the point-cloud buildings and for the ground (capped together, see POINTS_MAX). */
 const POINTS_PER_M2 = 9
-const POINTS_MAX = 700_000
+const GROUND_PER_M2 = 22
+const POINTS_MAX = 1_200_000
+/** The ground slabs, drawn as concrete-grey points instead of solid surfaces. */
+const GROUND = new Set(['Road', 'BankSide', 'LukaHouseSide', 'SouthSide'])
+/** Road concrete, sRGB; each point varies a little around it. */
+const CONCRETE = 0x8b8c88
 /**
  * Longest triangle edge allowed, metres. The slice bends space, but a triangle is drawn flat between its
  * corners, so big ones (the road is two triangles 134 m across) must be cut up to bend and tear correctly.
@@ -49,8 +54,10 @@ export type World = {
   half: Vec3
   /** world-space geometry, one entry per mesh (bullet excluded) */
   meshes: { name: string; geometry: THREE.BufferGeometry; map: THREE.Texture | null }[]
-  /** world-space points with colours, sampled from the meshes under PointCloud */
+  /** world-space points with colours, sampled from the meshes under PointCloud (colours from their textures) */
   points: THREE.BufferGeometry
+  /** world-space concrete-grey points covering the ground slabs */
+  ground: THREE.BufferGeometry
   /** bullet mesh in its own local coordinates */
   bullet: { geometry: THREE.BufferGeometry; map: THREE.Texture | null }
   /** a few things worth drawing on the spacetime map: footprint centre and radius */
@@ -129,6 +136,7 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
   gltf.scene.updateMatrixWorld(true)
   const meshes: World['meshes'] = []
   const cloudSources: THREE.Mesh[] = []
+  const groundSources: THREE.Mesh[] = []
   let bullet: World['bullet'] | null = null
   const landmarks: World['landmarks'] = []
   gltf.scene.traverse((o) => {
@@ -140,7 +148,11 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
     let underCloud = false
     for (let p = m.parent; p; p = p.parent) if (p.name === POINT_CLOUD_NAME) underCloud = true
     const geo = m.geometry.clone().applyMatrix4(m.matrixWorld)
-    if (underCloud) { const c = new THREE.Mesh(geo, m.material); c.name = m.name; cloudSources.push(c); return }
+    if (underCloud || GROUND.has(m.name)) {
+      const c = new THREE.Mesh(geo, m.material); c.name = m.name
+      ;(underCloud ? cloudSources : groundSources).push(c)
+      return
+    }
     meshes.push({ name: m.name, geometry: subdivide(geo, MAX_EDGE), map })
     // people and cars: small textured things standing on the ground
     geo.computeBoundingBox()
@@ -152,33 +164,40 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
   })
   if (!bullet) throw new Error(`bullet ${BULLET_NAME} not found in scene.glb`)
 
-  // ───── point cloud: sample the surfaces, colour from the texture ─────
-  const areas = cloudSources.map((c) => area(c.geometry))
-  const total = areas.reduce((a, b) => a + b, 0)
-  const budget = Math.min(POINTS_MAX, Math.round(total * POINTS_PER_M2))
-  const P = new Float32Array(budget * 3), C = new Float32Array(budget * 3)
-  let n = 0
+  // ───── point clouds: sample the surfaces; buildings take their texture's colour, the ground is concrete ─────
+  const want = (srcs: THREE.Mesh[], density: number) => srcs.map((c) => area(c.geometry) * density)
+  const wantCloud = want(cloudSources, POINTS_PER_M2), wantGround = want(groundSources, GROUND_PER_M2)
+  const scaleDown = Math.min(1, POINTS_MAX / [...wantCloud, ...wantGround].reduce((a, b) => a + b, 0))
   const sp = new THREE.Vector3(), sn = new THREE.Vector3(), suv = new THREE.Vector2(), col = new THREE.Color()
-  cloudSources.forEach((src, si) => {
-    const count = si === cloudSources.length - 1 ? budget - n : Math.round((budget * areas[si]) / total)
-    const sampler = new MeshSurfaceSampler(src).build()
-    const map = (src.material as THREE.MeshStandardMaterial).map
-    const px = map ? pixelsOf(map) : null
-    for (let i = 0; i < count && n < budget; i++, n++) {
-      sampler.sample(sp, sn, undefined, suv)
-      P.set([sp.x, sp.y, sp.z], n * 3)
-      if (px) {
-        const x = Math.min(px.w - 1, Math.max(0, Math.floor((suv.x - Math.floor(suv.x)) * px.w)))
-        const y = Math.min(px.h - 1, Math.max(0, Math.floor((suv.y - Math.floor(suv.y)) * px.h)))
-        const o = (y * px.w + x) * 4
-        col.setRGB(px.data[o] / 255, px.data[o + 1] / 255, px.data[o + 2] / 255, THREE.SRGBColorSpace)
-      } else col.set(0xb8bcc4)
-      C.set([col.r, col.g, col.b], n * 3)   // linear
-    }
-  })
-  const points = new THREE.BufferGeometry()
-  points.setAttribute('position', new THREE.BufferAttribute(P.subarray(0, n * 3), 3))
-  points.setAttribute('color', new THREE.BufferAttribute(C.subarray(0, n * 3), 3))
+  const concrete = new THREE.Color(CONCRETE)
+  function cloudOf(srcs: THREE.Mesh[], counts: number[], textured: boolean) {
+    const total = counts.reduce((a, c) => a + Math.round(c * scaleDown), 0)
+    const P = new Float32Array(total * 3), C = new Float32Array(total * 3)
+    let n = 0
+    srcs.forEach((src, si) => {
+      const count = Math.round(counts[si] * scaleDown)
+      const sampler = new MeshSurfaceSampler(src).build()
+      const map = textured ? (src.material as THREE.MeshStandardMaterial).map : null
+      const px = map ? pixelsOf(map) : null
+      for (let i = 0; i < count; i++, n++) {
+        sampler.sample(sp, sn, undefined, suv)
+        P.set([sp.x, sp.y, sp.z], n * 3)
+        if (px) {
+          const x = Math.min(px.w - 1, Math.max(0, Math.floor((suv.x - Math.floor(suv.x)) * px.w)))
+          const y = Math.min(px.h - 1, Math.max(0, Math.floor((suv.y - Math.floor(suv.y)) * px.h)))
+          const o = (y * px.w + x) * 4
+          col.setRGB(px.data[o] / 255, px.data[o + 1] / 255, px.data[o + 2] / 255, THREE.SRGBColorSpace)
+        } else col.copy(concrete).multiplyScalar(0.82 + 0.36 * Math.random())   // a little grit
+        C.set([col.r, col.g, col.b], n * 3)   // linear
+      }
+    })
+    const g = new THREE.BufferGeometry()
+    g.setAttribute('position', new THREE.BufferAttribute(P.subarray(0, n * 3), 3))
+    g.setAttribute('color', new THREE.BufferAttribute(C.subarray(0, n * 3), 3))
+    return g
+  }
+  const points = cloudOf(cloudSources, wantCloud, true)
+  const ground = cloudOf(groundSources, wantGround, false)
 
   // ───── how far the camera space reaches once it is moving with the city ─────
   const cs = data.cameraSpace
@@ -191,7 +210,7 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
     for (const y of [cs.yMin, cs.yMax]) half[1] = Math.max(half[1], Math.abs(y - p.y + B0[1]))
   }
 
-  return { duration, fps, path, frameCount, B0, bulletAt, bulletMatrix, cameraSpace: cs, half, meshes, points, bullet, landmarks }
+  return { duration, fps, path, frameCount, B0, bulletAt, bulletMatrix, cameraSpace: cs, half, meshes, points, ground, bullet, landmarks }
 }
 
 // ───────────────────────── camera space ─────────────────────────
