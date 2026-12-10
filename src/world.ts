@@ -13,12 +13,18 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { MeshSurfaceSampler } from 'three/examples/jsm/math/MeshSurfaceSampler.js'
 import type { Vec3 } from './slice4d'
+import { subdivide } from './subdivide'
 
 export const BULLET_NAME = 'tripo_node_03e5853e'
 export const POINT_CLOUD_NAME = 'PointCloud'
 /** Surface points per square metre for the point-cloud buildings (capped, see POINTS_MAX). */
 const POINTS_PER_M2 = 9
 const POINTS_MAX = 700_000
+/**
+ * Longest triangle edge allowed, metres. The slice bends space, but a triangle is drawn flat between its
+ * corners, so big ones (the road is two triangles 134 m across) must be cut up to bend and tear correctly.
+ */
+const MAX_EDGE = 1.5
 /** The shot plays this many times faster than in Blender (72 s → 24 s). Only the timing changes, not the path. */
 export const SPEEDUP = 3
 
@@ -135,7 +141,7 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
     for (let p = m.parent; p; p = p.parent) if (p.name === POINT_CLOUD_NAME) underCloud = true
     const geo = m.geometry.clone().applyMatrix4(m.matrixWorld)
     if (underCloud) { const c = new THREE.Mesh(geo, m.material); c.name = m.name; cloudSources.push(c); return }
-    meshes.push({ name: m.name, geometry: geo, map })
+    meshes.push({ name: m.name, geometry: subdivide(geo, MAX_EDGE), map })
     // people and cars: small textured things standing on the ground
     geo.computeBoundingBox()
     const bb = geo.boundingBox!, size = bb.getSize(new THREE.Vector3())

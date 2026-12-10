@@ -34,6 +34,7 @@ This writes `public/scene/scene.glb` (static meshes) and `public/scene/scene.jso
 - [`src/slice4d.ts`](src/slice4d.ts) — the slice maths, unchanged from the test room.
 - [`src/world.ts`](src/world.ts) — loads the scene, samples the point cloud, holds the bullet path and the camera space.
 - [`src/shader.ts`](src/shader.ts) — slices the city per vertex: every city point moves the same way, so the moment it meets the slice solves one 1D equation, found by binary search over the bullet path. Where the slice folds back in time the city is drawn more than once. `node src/slice-mesh.check.ts` checks it against `slice4d`.
+- [`src/subdivide.ts`](src/subdivide.ts) — cuts big triangles (the road is two triangles 134 m across) into ≤ 1.5 m pieces, so flat surfaces bend and tear correctly in a tilted slice; shared edges get matching points, so no cracks open. `node src/subdivide.check.ts` checks it.
 - [`src/scene.ts`](src/scene.ts) — camera, ping-pong playback, the moving camera-space limit, the bullet. [`src/minimap.ts`](src/minimap.ts) — the spacetime map.
 
 Built with Three.js, React and shadcn/ui.
