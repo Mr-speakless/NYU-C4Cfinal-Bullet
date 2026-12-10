@@ -6,8 +6,9 @@ In the Blender file the city stands still and the bullet flies through it. Here 
 
 - **Camera space**: `CameraMovementSpace` (a vertical prism) is turned into the limit on where the camera may go. It belongs to the city, so the limit moves with it while time plays.
 - **Point cloud**: everything parented under `PointCloud` is drawn as surface points coloured from its own textures (with a faint glow).
-- **Ground**: `Road`, `BankSide`, `LukaHouseSide` and `SouthSide` are drawn as concrete-grey points, lit by the spotlight.
+- **Ground**: `Road` and the side slabs are solid dark-concrete surfaces (low sheen) with a 1 m grid fixed to the city.
 - **Speed**: the shot plays 3× faster than in Blender (72 s → 24 s), set by `SPEEDUP` in `src/world.ts`.
+- **Frame switch** (*Bullet is the fixed point*): on, the 4D object is built around the bullet and a tilted slice bends the city and keeps it sliding as time plays; off, the city stands still and only the bullet's path bends.
 - **Camera**: starts just behind the bullet, then stays where it is in the city while the bullet flies away. *Ride with the bullet* in the panel keeps it beside the bullet instead.
 - **Look**: dark world lit only by `Spot.001` (straight down from 32 m, with shadows from a one-off shadow map); the bullet glows; point-cloud buildings glow faintly.
 - **Time**: does not loop. Playback runs to the end of the shot and back (ping-pong); past either end there is nothing.

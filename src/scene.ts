@@ -3,7 +3,7 @@ import { alongNormal, dot, embed, makeSlice, offset, reach } from './slice4d'
 import type { Angles, Event4, Vec3, Vec4 } from './slice4d'
 import { clampToPrism } from './world'
 import type { World } from './world'
-import { FOG, SPOT, bulletMaterial, groundMaterial, haloSprite, meshMaterial, pointMaterial, runsOf, sliceUniforms } from './shader'
+import { FOG, SPOT, bulletMaterial, haloSprite, meshMaterial, pointMaterial, runsOf, sliceUniforms } from './shader'
 import { createMinimap } from './minimap'
 
 // ───────────────────────── config ─────────────────────────
@@ -61,11 +61,7 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
     mesh.frustumCulled = false   // the vertex shader moves everything
     city.add(mesh)
   }
-  // the ground first and opaque, then the glowing buildings on top (additive, no depth writes)
-  const groundCloud = new THREE.Points(world.ground, groundMaterial(uniforms))
-  groundCloud.frustumCulled = false
-  groundCloud.renderOrder = -1
-  city.add(groundCloud)
+  // the glowing buildings go on top of the meshes (additive, no depth writes)
   const cloud = new THREE.Points(world.points, pointMaterial(uniforms))
   cloud.frustumCulled = false
   cloud.renderOrder = 1
@@ -111,10 +107,31 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
   const minimap = createMinimap(mapCanvas, world)
   let mapVisible = true
 
-  // bullet path, flat, for evaluating h on the CPU
-  const pathData = world.path.image.data as Float32Array
   const N = world.frameCount
   const h = new Float32Array(N)
+
+  // ───── which frame the 4D object is built in ─────
+  // 'bullet': the bullet is the fixed point and the city streams past it (Y = X − B(t) + B0); tilting the
+  //           slice then mixes the city's motion into space, so the city bends and slides as time plays.
+  // 'city':   the city stands still (Y = X − B(0) + B0) and the bullet flies through it; tilting only bends
+  //           the bullet's path, and with the camera standing in the city nothing else moves.
+  let anchor: 'bullet' | 'city' = 'bullet'
+  const B00 = world.bulletAt(0)
+  /** how far the city is shifted at time t: display point = city point − shift(t) + B0 */
+  const cityShift = (t: number): Vec3 => (anchor === 'bullet' ? world.bulletAt(t) : B00)
+  /** where the bullet is drawn at time t */
+  const bulletDisp = (t: number): Vec3 => {
+    const b = world.bulletAt(t), s = cityShift(t)
+    return [b[0] - s[0] + B0[0], b[1] - s[1] + B0[1], b[2] - s[2] + B0[2]]
+  }
+  const movingData = world.path.image.data as Float32Array
+  const stillData = new Float32Array(N * 4)
+  for (let i = 0; i < N; i++) stillData.set([B00[0], B00[1], B00[2], 0], i * 4)
+  const stillPath = new THREE.DataTexture(stillData, N, 1, THREE.RGBAFormat, THREE.FloatType)
+  stillPath.minFilter = stillPath.magFilter = THREE.NearestFilter
+  stillPath.needsUpdate = true
+  /** the city's shift per frame, flat (xyzw), for evaluating h on the CPU */
+  let pathData = movingData
 
   // ───── state ─────
   const angles: Angles = { ax: 0, ay: 0, az: 0 }
@@ -162,7 +179,7 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
           cam = embed(slice, cam, [slice.a[0] * ra, slice.a[1] * ra, slice.a[2] * ra])
         } else cam = { x: cam.x, w: target }
       }
-      const b = world.bulletAt(tOf(cam.w))
+      const b = cityShift(tOf(cam.w))
       const P: Vec3 = [cam.x[0] + b[0] - B0[0], cam.x[1] + b[1] - B0[1], cam.x[2] + b[2] - B0[2]]
       const Q = clampToPrism(world.cameraSpace, P, BODY)
       const want: Vec3 = [Q[0] - P[0], Q[1] - P[1], Q[2] - P[2]]
@@ -176,11 +193,13 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
     }
   }
 
-  /** The camera's moment changed from t0: unless riding with the bullet, keep its place in the city. */
+  /** The camera's moment changed from t0: keep its place in the city, or beside the bullet when riding. */
   function stayInCity(t0: number) {
-    if (ride) return
-    const a = world.bulletAt(t0), b = world.bulletAt(tOf(cam.w))
-    cam = { x: [cam.x[0] - (b[0] - a[0]), cam.x[1] - (b[1] - a[1]), cam.x[2] - (b[2] - a[2])], w: cam.w }
+    const t1 = tOf(cam.w)
+    let d: Vec3
+    if (ride) { const a = bulletDisp(t0), b = bulletDisp(t1); d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]] }
+    else { const a = cityShift(t0), b = cityShift(t1); d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
+    cam = { x: [cam.x[0] + d[0], cam.x[1] + d[1], cam.x[2] + d[2]], w: cam.w }
   }
 
   // ───── reporting back to the panel ─────
@@ -306,6 +325,7 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
     const camT = tOf(cam.w)
     uniforms.uCamX.value.set(...cam.x)
     uniforms.uCamT.value = camT
+    { const sh = cityShift(camT); uniforms.uEye.value.set(cam.x[0] + sh[0] - B0[0], cam.x[1] + sh[1] - B0[1], cam.x[2] + sh[2] - B0[2]) }
     uniforms.uC.value = c
     uniforms.uA.value.set(...slice.a)
     uniforms.uCos.value = slice.cos
@@ -332,14 +352,26 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
       renderer.render(city, camera)
     }
 
-    // ───── the bullet: pinned at B0, so it meets the slice at one moment (unless the slice is edge-on in time) ─────
+    // ───── the bullet: where its path through spacetime crosses the slice (nearest the camera's moment) ─────
     bullet.visible = false
     halo.visible = false
-    if (Math.abs(nwc) > 1e-6) {
-      const tb = camT - (slice.n[0] * (B0[0] - cam.x[0]) + slice.n[1] * (B0[1] - cam.x[1]) + slice.n[2] * (B0[2] - cam.x[2])) / nwc
+    const gAt = (i: number) => {
+      const p = bulletDisp(i / world.fps)
+      return slice.n[0] * (p[0] - cam.x[0]) + slice.n[1] * (p[1] - cam.x[1]) + slice.n[2] * (p[2] - cam.x[2]) + nwc * (i / world.fps - camT)
+    }
+    let tb = -1
+    for (let i = 0, g0 = gAt(0); i < N - 1; i++) {
+      const g1 = gAt(i + 1)
+      if ((g0 <= 0 && g1 >= 0) || (g0 >= 0 && g1 <= 0)) {
+        const t = (i + (g0 === g1 ? 0 : g0 / (g0 - g1))) / world.fps
+        if (tb < 0 || Math.abs(t - camT) < Math.abs(tb - camT)) tb = t
+      }
+      g0 = g1
+    }
+    {
       if (tb >= 0 && tb <= T) {
         world.bulletMatrix(tb, M)
-        const b = world.bulletAt(tb)
+        const b = cityShift(tb)
         D.makeTranslation(B0[0] - b[0], B0[1] - b[1], B0[2] - b[2]).multiply(M)
         // slice-space map at a fixed moment: r = d + a((cos − 1)(d·a)) − a sin·c(tb − camT), with d = x − camX
         const [ax, ay, az] = slice.a, k = slice.cos - 1, dw = c * (tb - camT)
@@ -427,6 +459,21 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
     setContours(on: boolean) { uniforms.uContours.value = on ? 1 : 0 },
     /** Ride beside the bullet (the city streams past) instead of staying put in the city. */
     setRide(on: boolean) { ride = on },
+    /** Build the 4D object with the bullet fixed (the city streams past) or with the city fixed. */
+    setAnchor(a: 'bullet' | 'city') {
+      if (a === anchor) return
+      // keep the camera at the same place in the city
+      const t = tOf(cam.w), before = cityShift(t)
+      anchor = a
+      const after = cityShift(t)
+      cam = { x: [cam.x[0] + after[0] - before[0], cam.x[1] + after[1] - before[1], cam.x[2] + after[2] - before[2]], w: cam.w }
+      uniforms.uPath.value = a === 'bullet' ? world.path : stillPath
+      pathData = a === 'bullet' ? movingData : stillData
+      minimap.setShift(cityShift, bulletDisp)
+      minimap.build(c)
+      settle()
+      emit(performance.now(), true)
+    },
     setFollow(on: boolean) {
       follow = on
       play.dir = 1
@@ -448,6 +495,7 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
       removeEventListener('blur', onBlur)
       minimap.dispose()
       shadowTarget.dispose()
+      stillPath.dispose()
       ;(halo.material as THREE.SpriteMaterial).map?.dispose()
       ;(halo.material as THREE.Material).dispose()
       for (const m of mats) m.dispose()
