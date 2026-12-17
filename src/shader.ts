@@ -231,8 +231,10 @@ void main() {
   float lock = fract(sin(dot(floor(X.xz / 0.6), vec2(41.3, 289.1))) * 15731.743);
   vec3 hue = b < 0.5 ? mix(vec3(0.55, 0.85, 1.45), vec3(1.0), b * 2.0) : mix(vec3(1.0), vec3(1.45, 1.0, 0.62), b * 2.0 - 1.0);
   vSheen = hue * (0.12 + 1.9 * a * a * a) * (0.45 + 1.1 * lock);
-  // every thread flows on its own, so no bands line up across a wall
-  vFlow = vec2(fract(a * 91.7 + b * 37.3) * 200.0, 0.75 + 0.5 * fract(a * 7.31));
+  // where this thread is in the fall (in periods): neighbours are nearly together, drifting apart slowly across
+  // a wall, so the motion can be followed by eye without bands lining up
+  vFlow = vec2(0.45 * sin(X.x * 1.3 + 2.0 * sin(X.z * 0.7)) + 0.45 * sin(X.z * 1.1 + 2.0 * sin(X.x * 0.5)) + 0.2 * a,
+               0.9 + 0.2 * b);
   vec4 mv = viewMatrix * vec4(slicePos(X), 1.0);
   vDist = -mv.z;
   gl_Position = projectionMatrix * mv;
@@ -253,19 +255,16 @@ varying vec3 vColor;
 varying vec3 vWorldP;
 varying vec3 vSheen;
 varying vec2 vFlow;
-// smooth 1D value noise, 0…1
-float cellValue(float i) { return fract(sin(mod(i, 289.0) * 12.9898) * 43758.5453); }
-float noise(float x) {
-  float i = floor(x), f = fract(x);
-  return mix(cellValue(i), cellValue(i + 1.0), f * f * (3.0 - 2.0 * f));
-}
 void main() {
   if (vV < uRange.x - 1e-4 || vV > uRange.y - 1e-4) discard;   // half-open, so where two runs meet only one draws
-  // flowing water: the thread is lit all along; uneven, drawn-out light slides down it, never repeating
-  // in step and never going dark
-  float x = (vWorldP.y + uClock * uFlowSpeed * vFlow.y) / uFlowLength + vFlow.x;
-  float gleam = 0.35 + 0.85 * noise(x) + 0.55 * noise(x * 3.3 + 17.0);
-  vec3 col = mix(vColor, uGlow * dot(vColor, vec3(0.3, 0.6, 0.1)) * 1.4, uGlowMix) * vSheen * gleam * 1.5 * (1.0 + 0.8 * spotAt(vWorldP));
+  // flowing water: the whole thread is lit, shading smoothly from a bright head up through a long tail into the
+  // next one, and from warm to cool; the shading slides down
+  float u = fract((vWorldP.y + uClock * uFlowSpeed * vFlow.y) / uFlowLength + vFlow.x);
+  float fall = smoothstep(0.0, 0.14, u) * pow(1.0 - smoothstep(0.14, 1.0, u), 1.6);   // bright head, long tail
+  vec3 tone = mix(vec3(0.62, 0.82, 1.25), vec3(1.3, 1.12, 0.95), fall);
+  vec3 col = mix(vColor, uGlow * dot(vColor, vec3(0.3, 0.6, 0.1)) * 1.4, uGlowMix) * vSheen * 1.5 * (1.0 + 0.8 * spotAt(vWorldP));
+  col = col / (1.0 + 0.9 * col);                  // keep bright threads short of white, or the shading is lost
+  col *= tone * (0.3 + 2.1 * fall);
   if (uContours > 0.5) col = contours(col, vTau);
   col *= 1.0 - smoothstep(0.3 * uMaxDist, uMaxDist, vDist);
   gl_FragColor = vec4(pow(clamp(col * uGlowStrength, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
@@ -299,8 +298,8 @@ export function sliceUniforms(path: THREE.Texture, fps: number) {
     uFps: { value: fps },
     uFrames: { value: 1 },
     uClock: { value: 0 },
-    uFlowSpeed: { value: 2.2 },
-    uFlowLength: { value: 2.4 },
+    uFlowSpeed: { value: 2.4 },
+    uFlowLength: { value: 4.0 },
     uThreadWidth: { value: 0.022 },
     uViewWidth: { value: 1000 },
     uT0: { value: 0 },
@@ -354,7 +353,7 @@ export function pointMaterial(u: SliceUniforms, { strength = u.uGlowStrength.val
 export function threadMaterial(u: SliceUniforms) {
   return new THREE.ShaderMaterial({
     vertexShader: threadVertex, fragmentShader: threadFragment,
-    uniforms: { ...u, uGlowStrength: { value: 0.07 } }, side: THREE.DoubleSide,
+    uniforms: { ...u, uGlowStrength: { value: 0.085 } }, side: THREE.DoubleSide,
     blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
   })
 }
