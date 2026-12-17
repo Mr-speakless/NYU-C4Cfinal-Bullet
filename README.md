@@ -5,7 +5,7 @@ The 4D slicing demo (copied from `../3dTimeSlice`), with the Bullet scene in pla
 In the Blender file the city stands still and the bullet flies through it. Here it is the other way round: the bullet is the one thing that never moves, and the whole city — and the space the camera may roam — slides past it (translation only; the bullet still turns). Stacked through the 72 s of the shot, that moving city is the 4D object you stand in a slice of.
 
 - **Camera space**: `CameraMovementSpace` (a vertical prism) is the limit on where you can walk. It belongs to the city, so it moves with it while time plays.
-- **Point clouds**: every building except the bank and Luka's home (the `PointCloud` group and six more) is drawn in its texture colours, additively: walls as unbroken vertical threads, each with its own warm or cool shade, like brushed metal; roofs and ledges as points.
+- **Point clouds**: every building, the bank and Luka's home included, is drawn in its texture colours, additively: walls as unbroken vertical threads, each with its own warm or cool shade, like brushed metal; roofs and ledges as points.
 - **Ground**: a fine, see-through cloud of plain grey points with a faint glow, no grid.
 - **Metal**: the vehicles, the robot and the armoured police have sharp highlights and a mirrored night sky.
 - **Speed**: the shot plays 3× faster than in Blender (72 s → 24 s), set by `SPEEDUP` in `src/world.ts`.
@@ -36,6 +36,7 @@ This writes `public/scene/scene.glb` (static meshes) and `public/scene/scene.jso
 - [`src/slice4d.ts`](src/slice4d.ts) — the slice maths, unchanged from the test room.
 - [`src/world.ts`](src/world.ts) — loads the scene, samples the point cloud, holds the bullet path and the camera space.
 - [`src/shader.ts`](src/shader.ts) — slices the city per vertex: every city point moves the same way, so the moment it meets the slice solves one 1D equation, found by binary search over the bullet path. Where the slice folds back in time the city is drawn more than once. `node src/slice-mesh.check.ts` checks it against `slice4d`.
+- [`src/tiles.ts`](src/tiles.ts) — cuts the point and thread clouds into map tiles and, for each run of the slice, draws only the tiles whose sliced image can be in view.
 - [`src/subdivide.ts`](src/subdivide.ts) — cuts big triangles (the road is two triangles 134 m across) into ≤ 1.5 m pieces, so flat surfaces bend and tear correctly in a tilted slice; shared edges get matching points, so no cracks open. `node src/subdivide.check.ts` checks it.
 - [`src/scene.ts`](src/scene.ts) — camera, ping-pong playback, the moving camera-space limit, the bullet. [`src/minimap.ts`](src/minimap.ts) — the spacetime map.
 

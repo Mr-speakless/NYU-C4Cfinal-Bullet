@@ -17,7 +17,7 @@ import { subdivide } from './subdivide'
 
 export const BULLET_NAME = 'tripo_node_03e5853e'
 export const POINT_CLOUD_NAME = 'PointCloud'
-/** Buildings drawn as point clouds besides the PointCloud group. Only the bank and Luka's home stay solid. */
+/** Buildings drawn as threads and points besides the PointCloud group (the bank and Luka's home too). */
 const CLOUD_BUILDINGS = new Set(['16a181c8', '73d46ec6', '1175b92c', '4386e0f2', '45db3e9c', '7e517094'].map((id) => 'tripo_node_' + id))
 /** The ground slabs: drawn as a fine mist of plain grey points. */
 const GROUND = new Set(['Road', 'BankSide', 'LukaHouseSide', 'SouthSide'])
@@ -27,10 +27,10 @@ const GROUND_STEP_FAR = 0.11
 const GROUND_NEAR_M = 9
 const GROUND_GREY = 0x8c8c8c
 /** Walls are drawn as unbroken vertical threads: their spacing near and far (far must be a multiple of near). */
-const THREAD_GAP = 0.11
-const THREAD_GAP_FAR = 0.22
+const THREAD_GAP = 0.055
+const THREAD_GAP_FAR = 0.11
 /** Longest piece of a thread, metres: short enough to bend with the slice and to follow the texture. */
-const THREAD_PIECE = 0.5
+const THREAD_PIECE = 0.6
 /** Vehicles, the robot and the armoured police get a metallic finish. */
 const METAL = /^(GangCar|Police|tripo_node_(29226139|0a0c0cba|bad52f02|c92a30f6))/
 /** Roof points per square metre: near the walkable space, and far from it. */
@@ -166,7 +166,7 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
     for (let p = m.parent; p; p = p.parent) if (p.name === POINT_CLOUD_NAME) underCloud = true
     const geo = m.geometry.clone().applyMatrix4(m.matrixWorld)
     if (GROUND.has(m.name)) { geo.computeBoundingBox(); slabs.push(geo.boundingBox!); return }
-    if (underCloud || CLOUD_BUILDINGS.has(m.name)) {
+    if (underCloud || CLOUD_BUILDINGS.has(m.name) || /^(Bank$|Luka.*Home)/.test(m.name)) {
       const c = new THREE.Mesh(geo, m.material); c.name = m.name; cloudSources.push(c)
       if (!underCloud) casters.push(geo)
       return
@@ -210,6 +210,8 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
   // ───── buildings: walls become vertical threads, roofs and ledges points; colours from each building's texture ─────
   const P: number[] = [], C: number[] = [], S: number[] = []
   const LP: number[] = [], LC: number[] = []
+  /** thread pieces as the triangles cut them, grouped by thread: [bottom y, top y, bottom o, top o, colours] */
+  const strands = new Map<string, { alongZ: boolean; s: number; parts: number[][] }>()
   const wanted = cloudSources.map((c) => area(c.geometry) * POINTS_NEAR)
   // only the faces that are not walls keep points: roughly a quarter of the samples
   const scaleDown = Math.min(1, POINTS_MAX / (0.2 * wanted.reduce((a, b) => a + b, 0)))
@@ -248,13 +250,14 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
         if (hits.length !== 2) continue
         const [lo, hi] = hits[0].y < hits[1].y ? hits : [hits[1], hits[0]]
         if (hi.y - lo.y < 0.01) continue
-        const pieces = Math.ceil((hi.y - lo.y) / THREAD_PIECE)
-        for (let q = 0; q < pieces; q++) for (const t of [q / pieces, (q + 1) / pieces]) {
-          const y = lo.y + (hi.y - lo.y) * t, oo = lo.o + (hi.o - lo.o) * t
-          LP.push(alongZ ? oo : s0, y, alongZ ? s0 : oo)
-          texel(px, lo.u + (hi.u - lo.u) * t, lo.v + (hi.v - lo.v) * t)
-          LC.push(col.r, col.g, col.b)
-        }
+        const key = `${si},${alongZ ? 1 : 0},${k},${gap},${Math.round((lo.o + hi.o) / 0.3)}`
+        let strand = strands.get(key)
+        if (!strand) strands.set(key, (strand = { alongZ, s: s0, parts: [] }))
+        texel(px, lo.u, lo.v)
+        const part = [lo.y, hi.y, lo.o, hi.o, col.r, col.g, col.b]
+        texel(px, hi.u, hi.v)
+        part.push(col.r, col.g, col.b)
+        strand.parts.push(part)
       }
     }
 
@@ -271,10 +274,28 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
       P.push(sp.x, sp.y, sp.z); C.push(col.r, col.g, col.b); S.push(0.24 / Math.sqrt(density * scaleDown))
     }
   })
+  // most triangles are small, so join the pieces that continue each other into segments up to THREAD_PIECE long
+  for (const { alongZ, s: s0, parts } of strands.values()) {
+    parts.sort((a, b) => a[0] - b[0])
+    const emit = ([y0, y1, o0, o1, r0, g0, b0, r1, g1, b1]: number[]) => {
+      const pieces = Math.ceil((y1 - y0) / THREAD_PIECE - 0.01) || 1
+      for (let q = 0; q < pieces; q++) for (const t of [q / pieces, (q + 1) / pieces]) {
+        const o = o0 + (o1 - o0) * t
+        LP.push(alongZ ? o : s0, y0 + (y1 - y0) * t, alongZ ? s0 : o)
+        LC.push(r0 + (r1 - r0) * t, g0 + (g1 - g0) * t, b0 + (b1 - b0) * t)
+      }
+    }
+    let run = parts[0].slice()
+    for (const p of parts.slice(1)) {
+      if (p[0] <= run[1] + 0.03 && Math.max(p[1], run[1]) - run[0] <= THREAD_PIECE) {
+        if (p[1] > run[1]) { run[1] = p[1]; run[3] = p[3]; run[7] = p[7]; run[8] = p[8]; run[9] = p[9] }
+      } else { emit(run); run = p.slice() }
+    }
+    emit(run)
+  }
   const threads = new THREE.BufferGeometry()
   threads.setAttribute('position', new THREE.Float32BufferAttribute(LP, 3))
   threads.setAttribute('color', new THREE.Float32BufferAttribute(LC, 3))
-  if (import.meta.env.DEV) console.info(`threads ${LP.length / 6}, roof points ${P.length / 3}`)
   const cloudGeometry = (p: number[], c: number[], s: number[]) => {
     const g = new THREE.BufferGeometry()
     g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3))

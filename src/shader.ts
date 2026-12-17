@@ -318,7 +318,7 @@ export function pointMaterial(u: SliceUniforms, { strength = u.uGlowStrength.val
 export function threadMaterial(u: SliceUniforms) {
   return new THREE.ShaderMaterial({
     vertexShader: threadVertex, fragmentShader: threadFragment,
-    uniforms: { ...u, uGlowStrength: { value: 0.24 } },
+    uniforms: { ...u, uGlowStrength: { value: 0.13 } },
     blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
   })
 }

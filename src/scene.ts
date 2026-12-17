@@ -3,6 +3,7 @@ import { alongNormal, dot, embed, makeSlice, offset, reach } from './slice4d'
 import type { Angles, Event4, Vec3, Vec4 } from './slice4d'
 import { clampToPrism } from './world'
 import type { World } from './world'
+import { cullTiles, tileCloud, type Tile } from './tiles'
 import { FOG, SPOT, bulletMaterial, haloSprite, meshMaterial, pointMaterial, runsOf, sliceUniforms, threadMaterial } from './shader'
 import { createMinimap } from './minimap'
 
@@ -61,20 +62,21 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
     mesh.frustumCulled = false   // the vertex shader moves everything
     city.add(mesh)
   }
-  // the glowing buildings go on top of the meshes (additive, no depth writes)
-  const cloud = new THREE.Points(world.points, pointMaterial(uniforms))
-  cloud.frustumCulled = false
-  cloud.renderOrder = 1
-  city.add(cloud)
-  const threads = new THREE.LineSegments(world.threads, threadMaterial(uniforms))
-  threads.frustumCulled = false
-  threads.renderOrder = 1
-  city.add(threads)
-  // the ground: the same kind of point, plain grey and fainter, so it stays airy
-  const groundCloud = new THREE.Points(world.ground, pointMaterial(uniforms, { strength: 0.055, tint: 0 }))
-  groundCloud.frustumCulled = false
-  groundCloud.renderOrder = 1
-  city.add(groundCloud)
+  // the point and thread clouds (additive, no depth writes), in map tiles so that off-screen parts are skipped
+  const tiles: Tile[] = []
+  const addCloud = (geometry: THREE.BufferGeometry, per: 1 | 2, material: THREE.ShaderMaterial) => {
+    for (const t of tileCloud(geometry, per)) {
+      const object = per === 1 ? new THREE.Points(t.geometry, material) : new THREE.LineSegments(t.geometry, material)
+      object.frustumCulled = false   // culled by cullTiles, which knows where the slice puts them
+      object.renderOrder = 1
+      city.add(object)
+      tiles.push({ object, box: t.box })
+    }
+  }
+  addCloud(world.points, 1, pointMaterial(uniforms))
+  addCloud(world.threads, 2, threadMaterial(uniforms))
+  addCloud(world.ground, 1, pointMaterial(uniforms, { strength: 0.055, tint: 0 }))
+  const frustum = new THREE.Frustum(), viewProjection = new THREE.Matrix4()
 
   // ───── the spotlight's shadow map. The city is rigid in its own frame, so this is rendered once. ─────
   const shadowTarget = new THREE.WebGLRenderTarget(SHADOW_SIZE, SHADOW_SIZE, { depthBuffer: true })
@@ -348,8 +350,12 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
     }
     const runs = runsOf(h, MAX_RUNS)
 
+    viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+    frustum.setFromProjectionMatrix(viewProjection)
+    const view = { frustum, n: slice.n, nwc, a: slice.a, cos: slice.cos, sin: slice.sin, c, camX: cam.x, camT, B0, fps: world.fps }
     renderer.clear()
     for (const r of runs) {
+      cullTiles(tiles, r, h, pathData, view)
       uniforms.uSeg.value.set(r.i0, r.i1)
       uniforms.uRange.value.set(r.lo, r.hi)
       uniforms.uDir.value = r.dir
