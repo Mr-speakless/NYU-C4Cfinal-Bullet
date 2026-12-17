@@ -19,20 +19,19 @@ export const BULLET_NAME = 'tripo_node_03e5853e'
 export const POINT_CLOUD_NAME = 'PointCloud'
 /** Buildings drawn as point clouds besides the PointCloud group. Only the bank and Luka's home stay solid. */
 const CLOUD_BUILDINGS = new Set(['16a181c8', '73d46ec6', '1175b92c', '4386e0f2', '45db3e9c', '7e517094'].map((id) => 'tripo_node_' + id))
-/** The ground slabs: drawn as a very dense grid of concrete points. */
+/** The ground slabs: drawn as a fine mist of plain grey points. */
 const GROUND = new Set(['Road', 'BankSide', 'LukaHouseSide', 'SouthSide'])
+/** Ground point spacing, metres: within GROUND_NEAR_M of the walkable space, and beyond. */
+const GROUND_STEP = 0.055
+const GROUND_STEP_FAR = 0.11
+const GROUND_NEAR_M = 9
+const GROUND_GREY = 0x8c8c8c
 /** Vehicles, the robot and the armoured police get a metallic finish. */
 const METAL = /^(GangCar|Police|tripo_node_(29226139|0a0c0cba|bad52f02|c92a30f6))/
 /** Building points per square metre: near the walkable space, and far from it (all scaled to fit POINTS_MAX). */
-const POINTS_NEAR = 22
-const POINTS_FAR = 11
-const POINTS_MAX = 1_700_000
-/** Ground point spacing, metres: within GROUND_NEAR_M of the walkable space, and beyond. */
-const GROUND_STEP = 0.075
-const GROUND_STEP_FAR = 0.15
-const GROUND_NEAR_M = 9
-/** Road concrete, sRGB. */
-const CONCRETE = 0x5b5c59
+const POINTS_NEAR = 55
+const POINTS_FAR = 28
+const POINTS_MAX = 3_200_000
 /**
  * Longest triangle edge allowed, metres. The slice bends space, but a triangle is drawn flat between its
  * corners, so big ones (the road is two triangles 134 m across) must be cut up to bend and tear correctly.
@@ -146,8 +145,8 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
   gltf.scene.updateMatrixWorld(true)
   const meshes: World['meshes'] = []
   const cloudSources: THREE.Mesh[] = []
-  const casters: THREE.BufferGeometry[] = []
   const slabs: THREE.Box3[] = []
+  const casters: THREE.BufferGeometry[] = []
   let bullet: World['bullet'] | null = null
   const landmarks: World['landmarks'] = []
   gltf.scene.traverse((o) => {
@@ -213,7 +212,7 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
         const o = (y * px.w + x) * 4
         col.setRGB(px.data[o] / 255, px.data[o + 1] / 255, px.data[o + 2] / 255, THREE.SRGBColorSpace)
       } else col.set(0xb8bcc4)
-      P.push(sp.x, sp.y, sp.z); C.push(col.r, col.g, col.b); S.push(0.9 / Math.sqrt(density * scaleDown))
+      P.push(sp.x, sp.y, sp.z); C.push(col.r, col.g, col.b); S.push(0.3 / Math.sqrt(density * scaleDown))
     }
   })
   const cloudGeometry = (p: number[], c: number[], s: number[]) => {
@@ -225,14 +224,11 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
   }
   const points = cloudGeometry(P, C, S)
 
-  // ───── ground points: a tight, slightly jittered grid over the road and the raised slabs ─────
+  // ───── ground points: scattered evenly (no rows, no grid) over the road and the raised slabs ─────
   const gp: number[] = [], gc: number[] = [], gs: number[] = []
-  const concrete = new THREE.Color(CONCRETE)
+  const grey = new THREE.Color(GROUND_GREY)
   const groundPoint = (x: number, y: number, z: number, step: number) => {
-    const onGrid = Math.abs(x - Math.round(x)) < 0.04 || Math.abs(z - Math.round(z)) < 0.04
-    const blotch = 0.5 + 0.5 * Math.sin(x * 0.7 + Math.sin(z * 0.5) * 2) * Math.sin(z * 0.6 + x * 0.2)
-    const k = (onGrid ? 0.55 : 1) * (0.86 + 0.16 * Math.random() + 0.14 * blotch)
-    gp.push(x, y, z); gc.push(concrete.r * k, concrete.g * k, concrete.b * k); gs.push(step * 1.5)
+    gp.push(x, y, z); gc.push(grey.r, grey.g, grey.b); gs.push(step * 0.5)
   }
   const all = slabs.reduce((u, b) => u.union(b), new THREE.Box3())
   const raised = slabs.filter((b) => b.max.y > 0.05)
@@ -243,7 +239,7 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
     const step = fromSpace(tx + TILE / 2, tz + TILE / 2) < GROUND_NEAR_M ? GROUND_STEP : GROUND_STEP_FAR
     const n = Math.round(TILE / step), d = TILE / n
     for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
-      const x = tx + (i + 0.5 + 0.35 * (Math.random() - 0.5)) * d, z = tz + (j + 0.5 + 0.35 * (Math.random() - 0.5)) * d
+      const x = tx + (i + Math.random()) * d, z = tz + (j + Math.random()) * d
       if (x <= all.max.x && z <= all.max.z) groundPoint(x, topAt(x, z), z, d)
     }
   }
@@ -254,7 +250,7 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
       const len = Math.hypot(bx - ax, bz - az)
       for (let u = 0; u < len; u += GROUND_STEP) {
         const x = ax + ((bx - ax) * u) / len, z = az + ((bz - az) * u) / len
-        for (let y = GROUND_STEP / 2; y < b.max.y; y += GROUND_STEP) groundPoint(x, y, z, GROUND_STEP)
+        for (let y = 0; y < b.max.y; y += GROUND_STEP) groundPoint(x, y + Math.random() * GROUND_STEP, z, GROUND_STEP)
       }
     }
   }

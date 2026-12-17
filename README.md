@@ -5,8 +5,8 @@ The 4D slicing demo (copied from `../3dTimeSlice`), with the Bullet scene in pla
 In the Blender file the city stands still and the bullet flies through it. Here it is the other way round: the bullet is the one thing that never moves, and the whole city — and the space the camera may roam — slides past it (translation only; the bullet still turns). Stacked through the 72 s of the shot, that moving city is the 4D object you stand in a slice of.
 
 - **Camera space**: `CameraMovementSpace` (a vertical prism) is the limit on where you can walk. It belongs to the city, so it moves with it while time plays.
-- **Point clouds**: every building except the bank and Luka's home (the `PointCloud` group and six more) is drawn as opaque points in its texture colours, denser near the walkable space, with a little light of its own.
-- **Ground**: a very dense grid of dark-concrete points (7.5 cm apart near the walkable space, 15 cm farther out), with darker 1 m grid lines.
+- **Point clouds**: every building except the bank and Luka's home (the `PointCloud` group and six more) is drawn as small, dense, glowing points in its texture colours, denser near the walkable space.
+- **Ground**: a fine, see-through cloud of plain grey points with a faint glow, no grid.
 - **Metal**: the vehicles, the robot and the armoured police have sharp highlights and a mirrored night sky.
 - **Speed**: the shot plays 3× faster than in Blender (72 s → 24 s), set by `SPEEDUP` in `src/world.ts`.
 - **Camera**: starts just behind the bullet and keeps that place beside it — the bullet is the still centre and the city streams past. The camera space only limits walking; time passing never pushes the camera. Turn off *Ride with the bullet* to stay put in the city instead and watch the bullet fly away.

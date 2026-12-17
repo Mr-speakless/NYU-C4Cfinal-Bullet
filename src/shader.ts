@@ -179,7 +179,7 @@ void main() {
   vWorldP = position;
   vec4 mv = viewMatrix * vec4(slicePos(position), 1.0);
   vDist = -mv.z;
-  gl_PointSize = clamp(aSize * uPxScale / max(vDist, 0.05), 1.0, 44.0);
+  gl_PointSize = clamp(aSize * uPxScale / max(vDist, 0.05), 1.0, 5.0);
   gl_Position = projectionMatrix * mv;
 }`
 
@@ -187,17 +187,20 @@ const pointFragment = /* glsl */ `
 ${fragCommon}
 uniform vec3 uGlow;
 uniform float uGlowMix;
-uniform float uEmit;       // light the points give off themselves, as a share of their colour
+uniform float uGlowStrength;
 varying vec3 vColor;
 varying vec3 vWorldP;
 void main() {
   if (vV < uRange.x - 1e-4 || vV > uRange.y + 1e-4) discard;
   vec2 c = gl_PointCoord - 0.5;
-  if (dot(c, c) > 0.25) discard;
-  // the surface's own colour: lit by the spotlight, plus (buildings) a little fluorescence
-  vec3 col = mix(vColor, uGlow * dot(vColor, vec3(0.3, 0.6, 0.1)), uGlowMix)
-           * (uEmit + vec3(0.04, 0.045, 0.06) + vec3(1.0, 0.97, 0.92) * 1.15 * spotAt(vWorldP));
-  gl_FragColor = finish(col);
+  float r2 = dot(c, c);
+  if (r2 > 0.25) discard;
+  // glowing: the building's own texture colour, nudged towards a cold light, brighter inside the spotlight
+  vec3 col = mix(vColor, uGlow * dot(vColor, vec3(0.3, 0.6, 0.1)) * 1.4, uGlowMix) * 1.5 * (1.0 + 1.5 * spotAt(vWorldP));
+  float a = uGlowStrength * (1.0 - r2 * 3.0);
+  if (uContours > 0.5) col = contours(col, vTau);
+  col *= 1.0 - smoothstep(0.3 * uMaxDist, uMaxDist, vDist);
+  gl_FragColor = vec4(pow(clamp(col * a, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
 }`
 
 // The bullet does not move in display space, so it is placed on the CPU and only needs plain texturing.
@@ -248,7 +251,8 @@ export function sliceUniforms(path: THREE.Texture, fps: number) {
     uShadow: { value: null as THREE.Texture | null },
     uShadowTexel: { value: 1 / 2048 },
     uGlow: { value: new THREE.Vector3(0.35, 0.85, 1.0) },
-    uGlowMix: { value: 0.12 },
+    uGlowMix: { value: 0.1 },
+    uGlowStrength: { value: 0.45 },
     uEye: { value: new THREE.Vector3() },
     uPxScale: { value: 500 },
   }
@@ -262,10 +266,13 @@ export function meshMaterial(u: SliceUniforms, map: THREE.Texture | null, metal 
   })
 }
 
-export function pointMaterial(u: SliceUniforms, emit: number) {
+/** `strength` is how bright each point adds up (lower = more see-through), `tint` how far it leans to the cold glow. */
+export function pointMaterial(u: SliceUniforms, strength = u.uGlowStrength.value, tint = u.uGlowMix.value) {
   return new THREE.ShaderMaterial({
     vertexShader: pointVertex, fragmentShader: pointFragment,
-    uniforms: { ...u, uEmit: { value: emit } },
+    uniforms: { ...u, uGlowStrength: { value: strength }, uGlowMix: { value: tint } },
+    // additive with no depth writes: overlapping points glow, the meshes still hide what is behind them
+    blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
   })
 }
 
