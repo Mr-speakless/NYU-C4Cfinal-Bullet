@@ -19,7 +19,7 @@ export const BULLET_NAME = 'tripo_node_03e5853e'
 export const POINT_CLOUD_NAME = 'PointCloud'
 /** Buildings drawn as threads and points besides the PointCloud group (the bank and Luka's home too). */
 const CLOUD_BUILDINGS = new Set(['16a181c8', '73d46ec6', '1175b92c', '4386e0f2', '45db3e9c', '7e517094'].map((id) => 'tripo_node_' + id))
-/** The ground slabs: drawn as fine plain grey threads running along the street. */
+/** The ground slabs: drawn as fine plain grey threads, all running one way. */
 const GROUND = new Set(['Road', 'BankSide', 'LukaHouseSide', 'SouthSide'])
 /** Spacing across ground threads, metres: within GROUND_NEAR_M of the walkable space, and beyond. */
 const GROUND_GAP = 0.06
@@ -305,7 +305,7 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
   }
   const points = cloudGeometry(P, C, S)
 
-  // ───── ground threads: along the street, over the road, the raised slabs and their kerbs ─────
+  // ───── ground threads: over the road, the raised slabs and their kerbs ─────
   const gp: number[] = [], gc: number[] = []
   const grey = new THREE.Color(GROUND_GREY)
   const groundPiece = (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => {
@@ -316,37 +316,26 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
   const raised = slabs.filter((b) => b.max.y > 0.05)
   const topAt = (x: number, z: number) =>
     raised.reduce((y, b) => (x >= b.min.x && x <= b.max.x && z >= b.min.z && z <= b.max.z ? Math.max(y, b.max.y) : y), 0)
-  // The main street runs along z, between the blocks on either side of it; past their end is the cross street,
-  // along x. The blocks are the raised slabs that do not span the whole width.
-  const blocks = raised.filter((b) => b.max.x - b.min.x < 0.9 * (all.max.x - all.min.x))
-  const alongZ = (z: number) => blocks.some((b) => z >= b.min.z && z <= b.max.z)
+  // one direction everywhere (along z, the main street), so there is no seam between streets
   const STEP = 0.2
-  for (const zAxis of [true, false]) {
-    const [across0, across1, from, to] = zAxis ? [all.min.x, all.max.x, all.min.z, all.max.z] : [all.min.z, all.max.z, all.min.x, all.max.x]
-    for (let lane = Math.ceil(across0 / GROUND_GAP); lane * GROUND_GAP <= across1; lane++) {
-      const s = lane * GROUND_GAP
-      const point = (u: number) => (zAxis ? [s, u] : [u, s])   // [x, z]
-      let start: number | null = null, y = 0, end = from
-      const flush = () => {
-        if (start !== null && end > start) {
-          const [ax, az] = point(start), [bx, bz] = point(end)
-          groundPiece(ax, y, az, bx, y, bz)
-        }
-        start = null
-      }
-      for (let u = from; u < to; u += STEP) {
-        const [x, z] = point(u + STEP / 2)
-        // far from the walkable space only every other lane is kept
-        const wanted = alongZ(z) === zAxis && (lane % (GROUND_GAP_FAR / GROUND_GAP) === 0 || fromSpace(x, z) < GROUND_NEAR_M)
-        const top = wanted ? topAt(x, z) : 0
-        if (!wanted || (start !== null && (top !== y || u - start >= THREAD_PIECE - 1e-6))) flush()
-        if (wanted) {
-          if (start === null) { start = u; y = top }
-          end = Math.min(to, u + STEP)
-        }
-      }
-      flush()
+  for (let lane = Math.ceil(all.min.x / GROUND_GAP); lane * GROUND_GAP <= all.max.x; lane++) {
+    const x = lane * GROUND_GAP
+    let start: number | null = null, y = 0, end = all.min.z
+    const flush = () => {
+      if (start !== null && end > start) groundPiece(x, y, start, x, y, end)
+      start = null
     }
+    for (let z = all.min.z; z < all.max.z; z += STEP) {
+      // far from the walkable space only every other lane is kept
+      const wanted = lane % (GROUND_GAP_FAR / GROUND_GAP) === 0 || fromSpace(x, z + STEP / 2) < GROUND_NEAR_M
+      const top = wanted ? topAt(x, z + STEP / 2) : 0
+      if (!wanted || (start !== null && (top !== y || z - start >= THREAD_PIECE - 1e-6))) flush()
+      if (wanted) {
+        if (start === null) { start = z; y = top }
+        end = Math.min(all.max.z, z + STEP)
+      }
+    }
+    flush()
   }
   // the kerbs: a few threads along the vertical faces of the raised slabs
   for (const b of raised) {
