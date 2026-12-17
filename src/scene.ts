@@ -57,15 +57,17 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
   uniforms.uB0.value.set(...B0)
   const city = new THREE.Scene()
   for (const m of world.meshes) {
-    const mesh = new THREE.Mesh(m.geometry, meshMaterial(uniforms, m.map))
+    const mesh = new THREE.Mesh(m.geometry, meshMaterial(uniforms, m.map, m.metal))
     mesh.frustumCulled = false   // the vertex shader moves everything
     city.add(mesh)
   }
-  // the glowing buildings go on top of the meshes (additive, no depth writes)
-  const cloud = new THREE.Points(world.points, pointMaterial(uniforms))
-  cloud.frustumCulled = false
-  cloud.renderOrder = 1
-  city.add(cloud)
+  // point clouds: the buildings give off a little light of their own, the ground is only lit
+  for (const [geometry, emit] of [[world.points, 0.5], [world.ground, 0]] as const) {
+    const cloud = new THREE.Points(geometry, pointMaterial(uniforms, emit))
+    cloud.frustumCulled = false
+    city.add(cloud)
+  }
+
   // ───── the spotlight's shadow map. The city is rigid in its own frame, so this is rendered once. ─────
   const shadowTarget = new THREE.WebGLRenderTarget(SHADOW_SIZE, SHADOW_SIZE, { depthBuffer: true })
   shadowTarget.depthTexture = new THREE.DepthTexture(SHADOW_SIZE, SHADOW_SIZE, THREE.FloatType)
@@ -78,6 +80,7 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
     const casters = new THREE.Scene()
     const plain = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })
     for (const m of world.meshes) casters.add(new THREE.Mesh(m.geometry, plain))
+    for (const g of world.casters) casters.add(new THREE.Mesh(g, plain))
     renderer.setRenderTarget(shadowTarget)
     renderer.setClearColor(0xffffff, 1)
     renderer.clear()

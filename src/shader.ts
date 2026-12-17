@@ -135,7 +135,7 @@ const meshFragment = /* glsl */ `
 ${fragCommon}
 uniform sampler2D map;
 uniform float uHasMap;
-uniform vec3 uConcrete;   // base colour of the plain (untextured) surfaces, linear
+uniform float uMetal;     // 1 for vehicles and robots
 uniform vec3 uEye;        // where the camera is, in city coordinates
 varying vec2 vUv;
 varying vec3 vWorld;
@@ -144,39 +144,34 @@ const vec3 KEY = normalize(vec3(0.35, 0.85, 0.40));
 void main() {
   if (vV < uRange.x - 1e-4 || vV > uRange.y + 1e-4) discard;
   vec3 n = normalize(vNormal);
-  vec3 alb;
-  if (uHasMap > 0.5) alb = texture2D(map, vUv).rgb;
-  else {
-    // plain surfaces (the ground slabs) are dark concrete: a little mottling, and a 1 m grid fixed to the
-    // city so stretching and squeezing of space shows
-    float grit = fract(sin(dot(floor(vWorld.xz * 9.0), vec2(12.9898, 78.233))) * 43758.5453);
-    float blotch = 0.5 + 0.5 * sin(vWorld.x * 0.7 + sin(vWorld.z * 0.5) * 2.0) * sin(vWorld.z * 0.6 + vWorld.x * 0.2);
-    alb = uConcrete * (0.9 + 0.12 * grit + 0.12 * blotch);
-    vec3 fw = fwidth(vWorld);
-    vec3 g = abs(fract(vWorld + 0.5) - 0.5);
-    vec3 ln = (1.0 - smoothstep(fw * 0.6, fw * 1.6 + 0.003, g)) * (1.0 - smoothstep(0.12, 0.45, fw));
-    vec3 an = abs(n);
-    if (an.x > an.y && an.x > an.z) ln.x = 0.0; else if (an.y > an.z) ln.y = 0.0; else ln.z = 0.0;
-    alb = mix(alb, uConcrete * 0.55, 0.6 * max(ln.x, max(ln.y, ln.z)));
-  }
+  vec3 alb = uHasMap > 0.5 ? texture2D(map, vUv).rgb : vec3(0.3);
   vec3 l = normalize(uSpotPos - vWorld);
   float spotRaw = spotAt(vWorld);
   float spot = spotRaw * (0.35 + 0.65 * abs(dot(n, l)));
   // a faint cool fill from all around, so nothing outside the cone is pitch black
   vec3 col = alb * (vec3(0.035, 0.04, 0.055) * (0.6 + 0.4 * abs(dot(n, KEY))) + vec3(1.0, 0.97, 0.92) * 1.15 * spot);
-  // concrete: only a faint, broad sheen of the spotlight (low reflectance)
-  if (uHasMap < 0.5) {
-    vec3 h = normalize(l + normalize(uEye - vWorld));
-    col += vec3(1.0, 0.97, 0.92) * 0.035 * spotRaw * pow(max(abs(dot(n, h)), 0.0), 12.0);
+  if (uMetal > 0.5) {
+    // metal: less diffuse, sharp highlights and a mirrored night sky with two strips of city light
+    vec3 v = normalize(uEye - vWorld);
+    if (dot(n, v) < 0.0) n = -n;
+    vec3 r = reflect(-v, n);
+    vec3 env = mix(vec3(0.015, 0.014, 0.013), vec3(0.10, 0.14, 0.22), smoothstep(-0.25, 0.9, r.y));
+    env += vec3(0.20, 0.55, 0.75) * exp(-pow((r.y - 0.18) * 9.0, 2.0)) * smoothstep(0.1, 0.9, r.x);
+    env += vec3(0.75, 0.30, 0.16) * exp(-pow((r.y - 0.05) * 11.0, 2.0)) * smoothstep(0.1, 0.9, -r.x);
+    float fresnel = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 4.0);
+    vec3 tint = mix(vec3(1.0), 0.35 + 2.2 * alb, 0.5);
+    float hi = spotRaw * pow(max(dot(n, normalize(l + v)), 0.0), 40.0) * 1.3
+             + pow(max(dot(n, normalize(KEY + v)), 0.0), 60.0) * 0.35;
+    col = col * 0.7 + tint * (env * (0.55 + 1.6 * fresnel) + vec3(1.0, 0.97, 0.92) * hi);
   }
   gl_FragColor = finish(col);
 }`
 
 const pointVertex = /* glsl */ `
 ${common}
-uniform float uPointSize;  // metres
 uniform float uPxScale;    // pixels per metre at distance 1
 attribute vec3 color;
+attribute float aSize;     // metres
 varying vec3 vColor;
 varying vec3 vWorldP;
 void main() {
@@ -184,7 +179,7 @@ void main() {
   vWorldP = position;
   vec4 mv = viewMatrix * vec4(slicePos(position), 1.0);
   vDist = -mv.z;
-  gl_PointSize = clamp(uPointSize * uPxScale / max(vDist, 0.05), 1.0, 6.0);
+  gl_PointSize = clamp(aSize * uPxScale / max(vDist, 0.05), 1.0, 44.0);
   gl_Position = projectionMatrix * mv;
 }`
 
@@ -192,20 +187,17 @@ const pointFragment = /* glsl */ `
 ${fragCommon}
 uniform vec3 uGlow;
 uniform float uGlowMix;
-uniform float uGlowStrength;
+uniform float uEmit;       // light the points give off themselves, as a share of their colour
 varying vec3 vColor;
 varying vec3 vWorldP;
 void main() {
   if (vV < uRange.x - 1e-4 || vV > uRange.y + 1e-4) discard;
   vec2 c = gl_PointCoord - 0.5;
-  float r2 = dot(c, c);
-  if (r2 > 0.25) discard;
-  // fluorescent: the building's own texture colour, nudged towards a cold glow, a little brighter inside the spotlight
-  vec3 col = mix(vColor, uGlow, uGlowMix) * 1.25 * (1.0 + 1.5 * spotAt(vWorldP));
-  float a = uGlowStrength * (1.0 - r2 * 4.0);
-  if (uContours > 0.5) col = contours(col, vTau);
-  col *= 1.0 - smoothstep(0.3 * uMaxDist, uMaxDist, vDist);
-  gl_FragColor = vec4(pow(clamp(col * a, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+  if (dot(c, c) > 0.25) discard;
+  // the surface's own colour: lit by the spotlight, plus (buildings) a little fluorescence
+  vec3 col = mix(vColor, uGlow * dot(vColor, vec3(0.3, 0.6, 0.1)), uGlowMix)
+           * (uEmit + vec3(0.04, 0.045, 0.06) + vec3(1.0, 0.97, 0.92) * 1.15 * spotAt(vWorldP));
+  gl_FragColor = finish(col);
 }`
 
 // The bullet does not move in display space, so it is placed on the CPU and only needs plain texturing.
@@ -249,7 +241,6 @@ export function sliceUniforms(path: THREE.Texture, fps: number) {
     uContours: { value: 0 },
     uMaxDist: { value: 160 },
     uFog: { value: new THREE.Vector3(FOG.r, FOG.g, FOG.b) },
-    uPointSize: { value: 0.09 },
     uSpotPos: { value: SPOT.pos.clone() },
     uSpotDir: { value: SPOT.dir.clone() },
     uSpotCone: { value: new THREE.Vector2(Math.cos(SPOT.angle / 2), Math.cos((SPOT.angle / 2) * (1 - SPOT.blend))) },
@@ -257,28 +248,24 @@ export function sliceUniforms(path: THREE.Texture, fps: number) {
     uShadow: { value: null as THREE.Texture | null },
     uShadowTexel: { value: 1 / 2048 },
     uGlow: { value: new THREE.Vector3(0.35, 0.85, 1.0) },
-    uGlowMix: { value: 0.18 },
-    // dark concrete, sRGB #5b5c59
+    uGlowMix: { value: 0.12 },
     uEye: { value: new THREE.Vector3() },
-    uConcrete: { value: new THREE.Vector3(...new THREE.Color(0x5b5c59).toArray()) },
-    uGlowStrength: { value: 0.55 },
     uPxScale: { value: 500 },
   }
 }
 export type SliceUniforms = ReturnType<typeof sliceUniforms>
 
-export function meshMaterial(u: SliceUniforms, map: THREE.Texture | null) {
+export function meshMaterial(u: SliceUniforms, map: THREE.Texture | null, metal = false) {
   return new THREE.ShaderMaterial({
     vertexShader: meshVertex, fragmentShader: meshFragment, side: THREE.DoubleSide,
-    uniforms: { ...u, map: { value: map }, uHasMap: { value: map ? 1 : 0 } },
+    uniforms: { ...u, map: { value: map }, uHasMap: { value: map ? 1 : 0 }, uMetal: { value: metal ? 1 : 0 } },
   })
 }
 
-export function pointMaterial(u: SliceUniforms) {
+export function pointMaterial(u: SliceUniforms, emit: number) {
   return new THREE.ShaderMaterial({
-    vertexShader: pointVertex, fragmentShader: pointFragment, uniforms: u,
-    // additive with no depth writes: overlapping points glow, the meshes still hide what is behind them
-    blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
+    vertexShader: pointVertex, fragmentShader: pointFragment,
+    uniforms: { ...u, uEmit: { value: emit } },
   })
 }
 

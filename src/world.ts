@@ -17,9 +17,22 @@ import { subdivide } from './subdivide'
 
 export const BULLET_NAME = 'tripo_node_03e5853e'
 export const POINT_CLOUD_NAME = 'PointCloud'
-/** Surface points per square metre for the point-cloud buildings (capped, see POINTS_MAX). */
-const POINTS_PER_M2 = 9
-const POINTS_MAX = 900_000
+/** Buildings drawn as point clouds besides the PointCloud group. Only the bank and Luka's home stay solid. */
+const CLOUD_BUILDINGS = new Set(['16a181c8', '73d46ec6', '1175b92c', '4386e0f2', '45db3e9c', '7e517094'].map((id) => 'tripo_node_' + id))
+/** The ground slabs: drawn as a very dense grid of concrete points. */
+const GROUND = new Set(['Road', 'BankSide', 'LukaHouseSide', 'SouthSide'])
+/** Vehicles, the robot and the armoured police get a metallic finish. */
+const METAL = /^(GangCar|Police|tripo_node_(29226139|0a0c0cba|bad52f02|c92a30f6))/
+/** Building points per square metre: near the walkable space, and far from it (all scaled to fit POINTS_MAX). */
+const POINTS_NEAR = 22
+const POINTS_FAR = 11
+const POINTS_MAX = 1_700_000
+/** Ground point spacing, metres: within GROUND_NEAR_M of the walkable space, and beyond. */
+const GROUND_STEP = 0.075
+const GROUND_STEP_FAR = 0.15
+const GROUND_NEAR_M = 9
+/** Road concrete, sRGB. */
+const CONCRETE = 0x5b5c59
 /**
  * Longest triangle edge allowed, metres. The slice bends space, but a triangle is drawn flat between its
  * corners, so big ones (the road is two triangles 134 m across) must be cut up to bend and tear correctly.
@@ -47,10 +60,14 @@ export type World = {
   cameraSpace: Prism
   /** half-extents of the box, centred on the display origin, that the camera space sweeps through */
   half: Vec3
-  /** world-space geometry, one entry per mesh (bullet excluded) */
-  meshes: { name: string; geometry: THREE.BufferGeometry; map: THREE.Texture | null }[]
-  /** world-space points with colours, sampled from the meshes under PointCloud (colours from their textures) */
+  /** world-space geometry, one entry per solid mesh (bullet excluded) */
+  meshes: { name: string; geometry: THREE.BufferGeometry; map: THREE.Texture | null; metal: boolean }[]
+  /** building points: world position, texture colour (linear), size in metres */
   points: THREE.BufferGeometry
+  /** ground points, same attributes */
+  ground: THREE.BufferGeometry
+  /** surfaces of the point-cloud buildings that still cast the spotlight's shadow */
+  casters: THREE.BufferGeometry[]
   /** bullet mesh in its own local coordinates */
   bullet: { geometry: THREE.BufferGeometry; map: THREE.Texture | null }
   /** a few things worth drawing on the spacetime map: footprint centre and radius */
@@ -129,6 +146,8 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
   gltf.scene.updateMatrixWorld(true)
   const meshes: World['meshes'] = []
   const cloudSources: THREE.Mesh[] = []
+  const casters: THREE.BufferGeometry[] = []
+  const slabs: THREE.Box3[] = []
   let bullet: World['bullet'] | null = null
   const landmarks: World['landmarks'] = []
   gltf.scene.traverse((o) => {
@@ -140,8 +159,13 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
     let underCloud = false
     for (let p = m.parent; p; p = p.parent) if (p.name === POINT_CLOUD_NAME) underCloud = true
     const geo = m.geometry.clone().applyMatrix4(m.matrixWorld)
-    if (underCloud) { const c = new THREE.Mesh(geo, m.material); c.name = m.name; cloudSources.push(c); return }
-    meshes.push({ name: m.name, geometry: subdivide(geo, MAX_EDGE), map })
+    if (GROUND.has(m.name)) { geo.computeBoundingBox(); slabs.push(geo.boundingBox!); return }
+    if (underCloud || CLOUD_BUILDINGS.has(m.name)) {
+      const c = new THREE.Mesh(geo, m.material); c.name = m.name; cloudSources.push(c)
+      if (!underCloud) casters.push(geo)
+      return
+    }
+    meshes.push({ name: m.name, geometry: subdivide(geo, MAX_EDGE), map, metal: METAL.test(m.name) })
     // people and cars: small textured things standing on the ground
     geo.computeBoundingBox()
     const bb = geo.boundingBox!, size = bb.getSize(new THREE.Vector3())
@@ -152,41 +176,91 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
   })
   if (!bullet) throw new Error(`bullet ${BULLET_NAME} not found in scene.glb`)
 
-  // ───── point cloud: sample the surfaces, colour from each building's own texture ─────
-  const want = (srcs: THREE.Mesh[], density: number) => srcs.map((c) => area(c.geometry) * density)
-  const wantCloud = want(cloudSources, POINTS_PER_M2)
-  const scaleDown = Math.min(1, POINTS_MAX / wantCloud.reduce((a, b) => a + b, 0))
+  const cs = data.cameraSpace
+  /** metres from the walkable floor plan (0 inside it) */
+  const fromSpace = (x: number, z: number) => {
+    if (insidePolygon(cs.polygon, x, z)) return 0
+    let d = Infinity
+    for (let i = 0, j = cs.polygon.length - 1; i < cs.polygon.length; j = i++) {
+      const [ax, az] = cs.polygon[j], [cx, cz] = cs.polygon[i]
+      const ex = cx - ax, ez = cz - az
+      const t = Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / (ex * ex + ez * ez)))
+      d = Math.min(d, Math.hypot(x - ax - ex * t, z - az - ez * t))
+    }
+    return d
+  }
+
+  // ───── building points: sample the surfaces, colour from each building's own texture ─────
+  const wanted = cloudSources.map((c) => area(c.geometry) * POINTS_NEAR)
+  // about two thirds of the samples survive the thinning below
+  const scaleDown = Math.min(1, POINTS_MAX / (0.65 * wanted.reduce((a, b) => a + b, 0)))
   const sp = new THREE.Vector3(), sn = new THREE.Vector3(), suv = new THREE.Vector2(), col = new THREE.Color()
-  function cloudOf(srcs: THREE.Mesh[], counts: number[], textured: boolean) {
-    const total = counts.reduce((a, c) => a + Math.round(c * scaleDown), 0)
-    const P = new Float32Array(total * 3), C = new Float32Array(total * 3)
-    let n = 0
-    srcs.forEach((src, si) => {
-      const count = Math.round(counts[si] * scaleDown)
-      const sampler = new MeshSurfaceSampler(src).build()
-      const map = textured ? (src.material as THREE.MeshStandardMaterial).map : null
-      const px = map ? pixelsOf(map) : null
-      for (let i = 0; i < count; i++, n++) {
-        sampler.sample(sp, sn, undefined, suv)
-        P.set([sp.x, sp.y, sp.z], n * 3)
-        if (px) {
-          const x = Math.min(px.w - 1, Math.max(0, Math.floor((suv.x - Math.floor(suv.x)) * px.w)))
-          const y = Math.min(px.h - 1, Math.max(0, Math.floor((suv.y - Math.floor(suv.y)) * px.h)))
-          const o = (y * px.w + x) * 4
-          col.setRGB(px.data[o] / 255, px.data[o + 1] / 255, px.data[o + 2] / 255, THREE.SRGBColorSpace)
-        } else col.set(0xb8bcc4)
-        C.set([col.r, col.g, col.b], n * 3)   // linear
-      }
-    })
+  const P: number[] = [], C: number[] = [], S: number[] = []
+  cloudSources.forEach((src, si) => {
+    const sampler = new MeshSurfaceSampler(src).build()
+    const map = (src.material as THREE.MeshStandardMaterial).map
+    const px = map ? pixelsOf(map) : null
+    const count = Math.round(wanted[si] * scaleDown)
+    for (let i = 0; i < count; i++) {
+      sampler.sample(sp, sn, undefined, suv)
+      if (sn.y < -0.7 && sp.y < 0.6) continue   // undersides resting on the ground are never seen
+      const far = THREE.MathUtils.clamp((fromSpace(sp.x, sp.z) - 6) / 20, 0, 1)
+      const density = THREE.MathUtils.lerp(POINTS_NEAR, POINTS_FAR, far)
+      if (Math.random() * POINTS_NEAR > density) continue
+      if (px) {
+        const x = Math.min(px.w - 1, Math.max(0, Math.floor((suv.x - Math.floor(suv.x)) * px.w)))
+        const y = Math.min(px.h - 1, Math.max(0, Math.floor((suv.y - Math.floor(suv.y)) * px.h)))
+        const o = (y * px.w + x) * 4
+        col.setRGB(px.data[o] / 255, px.data[o + 1] / 255, px.data[o + 2] / 255, THREE.SRGBColorSpace)
+      } else col.set(0xb8bcc4)
+      P.push(sp.x, sp.y, sp.z); C.push(col.r, col.g, col.b); S.push(0.9 / Math.sqrt(density * scaleDown))
+    }
+  })
+  const cloudGeometry = (p: number[], c: number[], s: number[]) => {
     const g = new THREE.BufferGeometry()
-    g.setAttribute('position', new THREE.BufferAttribute(P.subarray(0, n * 3), 3))
-    g.setAttribute('color', new THREE.BufferAttribute(C.subarray(0, n * 3), 3))
+    g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3))
+    g.setAttribute('color', new THREE.Float32BufferAttribute(c, 3))
+    g.setAttribute('aSize', new THREE.Float32BufferAttribute(s, 1))
     return g
   }
-  const points = cloudOf(cloudSources, wantCloud, true)
+  const points = cloudGeometry(P, C, S)
+
+  // ───── ground points: a tight, slightly jittered grid over the road and the raised slabs ─────
+  const gp: number[] = [], gc: number[] = [], gs: number[] = []
+  const concrete = new THREE.Color(CONCRETE)
+  const groundPoint = (x: number, y: number, z: number, step: number) => {
+    const onGrid = Math.abs(x - Math.round(x)) < 0.04 || Math.abs(z - Math.round(z)) < 0.04
+    const blotch = 0.5 + 0.5 * Math.sin(x * 0.7 + Math.sin(z * 0.5) * 2) * Math.sin(z * 0.6 + x * 0.2)
+    const k = (onGrid ? 0.55 : 1) * (0.86 + 0.16 * Math.random() + 0.14 * blotch)
+    gp.push(x, y, z); gc.push(concrete.r * k, concrete.g * k, concrete.b * k); gs.push(step * 1.5)
+  }
+  const all = slabs.reduce((u, b) => u.union(b), new THREE.Box3())
+  const raised = slabs.filter((b) => b.max.y > 0.05)
+  const topAt = (x: number, z: number) =>
+    raised.reduce((y, b) => (x >= b.min.x && x <= b.max.x && z >= b.min.z && z <= b.max.z ? Math.max(y, b.max.y) : y), 0)
+  const TILE = 3
+  for (let tx = all.min.x; tx < all.max.x; tx += TILE) for (let tz = all.min.z; tz < all.max.z; tz += TILE) {
+    const step = fromSpace(tx + TILE / 2, tz + TILE / 2) < GROUND_NEAR_M ? GROUND_STEP : GROUND_STEP_FAR
+    const n = Math.round(TILE / step), d = TILE / n
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+      const x = tx + (i + 0.5 + 0.35 * (Math.random() - 0.5)) * d, z = tz + (j + 0.5 + 0.35 * (Math.random() - 0.5)) * d
+      if (x <= all.max.x && z <= all.max.z) groundPoint(x, topAt(x, z), z, d)
+    }
+  }
+  // the kerbs: the vertical faces of the raised slabs
+  for (const b of raised) {
+    const edges = [[b.min.x, b.min.z, b.max.x, b.min.z], [b.max.x, b.min.z, b.max.x, b.max.z], [b.max.x, b.max.z, b.min.x, b.max.z], [b.min.x, b.max.z, b.min.x, b.min.z]]
+    for (const [ax, az, bx, bz] of edges) {
+      const len = Math.hypot(bx - ax, bz - az)
+      for (let u = 0; u < len; u += GROUND_STEP) {
+        const x = ax + ((bx - ax) * u) / len, z = az + ((bz - az) * u) / len
+        for (let y = GROUND_STEP / 2; y < b.max.y; y += GROUND_STEP) groundPoint(x, y, z, GROUND_STEP)
+      }
+    }
+  }
+  const ground = cloudGeometry(gp, gc, gs)
 
   // ───── how far the camera space reaches once it is moving with the city ─────
-  const cs = data.cameraSpace
   const half: Vec3 = [0, 0, 0]
   for (const p of pos) {
     for (const [x, z] of cs.polygon) {
@@ -196,7 +270,7 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
     for (const y of [cs.yMin, cs.yMax]) half[1] = Math.max(half[1], Math.abs(y - p.y + B0[1]))
   }
 
-  return { duration, fps, path, frameCount, B0, bulletAt, bulletMatrix, cameraSpace: cs, half, meshes, points, bullet, landmarks }
+  return { duration, fps, path, frameCount, B0, bulletAt, bulletMatrix, cameraSpace: cs, half, meshes, points, ground, casters, bullet, landmarks }
 }
 
 // ───────────────────────── camera space ─────────────────────────
