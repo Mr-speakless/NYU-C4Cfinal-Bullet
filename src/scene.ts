@@ -354,6 +354,7 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
     const camT = tOf(cam.w)
     uniforms.uCamX.value.set(...cam.x)
     uniforms.uCamT.value = camT
+    uniforms.uClock.value = (now / 1000) % 3600
     { const b = world.bulletAt(camT); uniforms.uEye.value.set(cam.x[0] + b[0] - B0[0], cam.x[1] + b[1] - B0[1], cam.x[2] + b[2] - B0[2]) }   // camera in city coordinates
     uniforms.uC.value = c
     uniforms.uA.value.set(...slice.a)
@@ -383,7 +384,7 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
     for (let j = 0; j <= 2 * COPIES; j++) {
       if (edgeOn && j !== COPIES) continue
       for (const r of runsOf(h.subarray(j * N, (j + 1) * N), MAX_RUNS)) {
-        if (r.hi >= vmin && r.lo <= vmax) runs.push({ ...r, i0: r.i0 + j * N, i1: r.i1 + j * N })
+        if (r.hi - 1e-4 > vmin && r.lo - 1e-4 <= vmax) runs.push({ ...r, i0: r.i0 + j * N, i1: r.i1 + j * N })
       }
     }
 

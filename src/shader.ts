@@ -145,7 +145,7 @@ varying vec3 vWorld;
 varying vec3 vNormal;
 const vec3 KEY = normalize(vec3(0.35, 0.85, 0.40));
 void main() {
-  if (vV < uRange.x - 1e-4 || vV > uRange.y + 1e-4) discard;
+  if (vV < uRange.x - 1e-4 || vV > uRange.y - 1e-4) discard;   // half-open, so where two runs meet only one draws
   vec3 n = normalize(vNormal);
   vec3 alb = uHasMap > 0.5 ? texture2D(map, vUv).rgb : vec3(0.3);
   vec3 l = normalize(uSpotPos - vWorld);
@@ -194,7 +194,7 @@ uniform float uGlowStrength;
 varying vec3 vColor;
 varying vec3 vWorldP;
 void main() {
-  if (vV < uRange.x - 1e-4 || vV > uRange.y + 1e-4) discard;
+  if (vV < uRange.x - 1e-4 || vV > uRange.y - 1e-4) discard;   // half-open, so where two runs meet only one draws
   vec2 c = gl_PointCoord - 0.5;
   float r2 = dot(c, c);
   if (r2 > 0.25) discard;
@@ -213,6 +213,7 @@ attribute vec3 color;
 varying vec3 vColor;
 varying vec3 vWorldP;
 varying vec3 vSheen;
+varying vec2 vFlow;       // this thread's own offset and speed in the falling light
 void main() {
   vColor = color;
   vWorldP = position;
@@ -222,6 +223,7 @@ void main() {
   float lock = fract(sin(dot(floor(position.xz / 0.6), vec2(41.3, 289.1))) * 15731.743);
   vec3 hue = b < 0.5 ? mix(vec3(0.55, 0.85, 1.45), vec3(1.0), b * 2.0) : mix(vec3(1.0), vec3(1.45, 1.0, 0.62), b * 2.0 - 1.0);
   vSheen = hue * (0.12 + 1.9 * a * a * a) * (0.45 + 1.1 * lock);
+  vFlow = vec2(b * 7.0 + lock * 3.0, 0.75 + 0.5 * fract(a * 7.31));
   vec4 mv = viewMatrix * vec4(slicePos(position), 1.0);
   vDist = -mv.z;
   gl_Position = projectionMatrix * mv;
@@ -232,13 +234,19 @@ ${fragCommon}
 uniform vec3 uGlow;
 uniform float uGlowMix;
 uniform float uGlowStrength;
+uniform float uClock;      // real seconds, not the scene's time: the water falls even when paused
+uniform float uFlowSpeed;  // metres per second
+uniform float uFlowLength; // metres from one bright head to the next
 varying vec3 vColor;
 varying vec3 vWorldP;
 varying vec3 vSheen;
+varying vec2 vFlow;
 void main() {
-  if (vV < uRange.x - 1e-4 || vV > uRange.y + 1e-4) discard;
-  // a slow shimmer along the thread, so it gleams rather than reading as a ruled line
-  float gleam = 0.75 + 0.45 * sin(vWorldP.y * 1.3 + vSheen.g * 17.0);
+  if (vV < uRange.x - 1e-4 || vV > uRange.y - 1e-4) discard;   // half-open, so where two runs meet only one draws
+  // falling water: bright heads slide down the thread, each with a tail fading above it (averages about 1)
+  float u = fract((vWorldP.y + uClock * uFlowSpeed * vFlow.y) / uFlowLength + vFlow.x);
+  float tail = 1.0 - u;
+  float gleam = 0.5 + 2.0 * tail * tail * tail * smoothstep(0.0, 0.05, u);
   vec3 col = mix(vColor, uGlow * dot(vColor, vec3(0.3, 0.6, 0.1)) * 1.4, uGlowMix) * vSheen * gleam * 1.5 * (1.0 + 0.8 * spotAt(vWorldP));
   if (uContours > 0.5) col = contours(col, vTau);
   col *= 1.0 - smoothstep(0.3 * uMaxDist, uMaxDist, vDist);
@@ -272,6 +280,9 @@ export function sliceUniforms(path: THREE.Texture, fps: number) {
     uPath: { value: path },
     uFps: { value: fps },
     uFrames: { value: 1 },
+    uClock: { value: 0 },
+    uFlowSpeed: { value: 0.9 },
+    uFlowLength: { value: 3.2 },
     uT0: { value: 0 },
     uNs: { value: new THREE.Vector3() },
     uNwC: { value: 1 },
