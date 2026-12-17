@@ -102,6 +102,7 @@ export default function App() {
   const [showMap, setShowMap] = useState(true)
   const [follow, setFollow] = useState(false)
   const [ride, setRide] = useState(true)
+  const [joined, setJoined] = useState(false)
   const [loading, setLoading] = useState<number | string>(0)
 
   useEffect(() => {
@@ -230,6 +231,13 @@ export default function App() {
             <Switch id="follow" checked={follow} onCheckedChange={(on) => { setFollow(on); scene().setFollow(on) }} />} />
         </Section>
 
+        <Section title="Time loop" hint={joined
+          ? 'Past either end the shot starts over: its end is joined to its start, and the city jumps at the seam.'
+          : 'Past either end the shot runs backwards: a mirrored crease at each seam, with nothing jumping.'}>
+          <Field label="Join end to start" htmlFor="loop" right={
+            <Switch id="loop" checked={joined} onCheckedChange={(on) => { setJoined(on); scene().setLoop(on ? 'wrap' : 'mirror') }} />} />
+        </Section>
+
         <Section title="Presets">
           <div className="grid grid-cols-2 gap-2.5">
             {PRESETS.map((p) => (
@@ -240,7 +248,7 @@ export default function App() {
           </div>
         </Section>
 
-        <Section title="Playback" hint={(follow ? 'Playing moves the slice along its own normal at a steady speed.' : 'Playing moves the slice along its own normal, just fast enough for your moment to run at this speed.') + ' Time does not loop: it runs to the end of the shot and back again.'}>
+        <Section title="Playback" hint={(follow ? 'Playing moves the slice along its own normal at a steady speed.' : 'Playing moves the slice along its own normal, just fast enough for your moment to run at this speed.') + (joined && !follow ? ' At the end of the shot it starts over.' : ' It runs to the end of the shot and back again.')}>
           <Button variant="secondary" className="w-full" onClick={() => scene().togglePlaying()}>
             {playing ? <Pause /> : <Play />} {playing ? 'Pause' : 'Play'}
           </Button>

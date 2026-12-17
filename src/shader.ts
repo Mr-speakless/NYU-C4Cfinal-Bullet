@@ -21,7 +21,9 @@ export const FOG = new THREE.Color(0.018, 0.02, 0.026)
 export const SPOT = { pos: new THREE.Vector3(0, 32.05, 0), dir: new THREE.Vector3(0, -1, 0), angle: THREE.MathUtils.degToRad(72.614), blend: 0.15 }
 
 const common = /* glsl */ `
-uniform sampler2D uPath;   // bullet position per frame (xyz)
+uniform sampler2D uPath;   // bullet position per frame (xyz), over every copy of the loop (see loop.ts)
+uniform int uFrames;       // entries per copy
+uniform float uT0;         // time of the first entry
 uniform float uFps;
 uniform vec3 uNs;          // n_xyz
 uniform float uNwC;        // n_w · c
@@ -41,7 +43,8 @@ varying float vTau;        // seconds ahead of (+) or behind (−) the camera's 
 varying float vDist;
 
 vec3 pathAt(int i) { return texelFetch(uPath, ivec2(i, 0), 0).xyz; }
-float hAt(int i) { return -dot(uNs, pathAt(i)) + uNwC * float(i) / uFps; }
+float timeOf(int i) { return uT0 + float(i - i / uFrames) / uFps; }
+float hAt(int i) { return -dot(uNs, pathAt(i)) + uNwC * timeOf(i); }
 
 // world point → slice-space position (metres from the camera, inside the slice)
 vec3 slicePos(vec3 X) {
@@ -56,7 +59,7 @@ vec3 slicePos(vec3 X) {
   }
   float h0 = hAt(lo), h1 = hAt(hi);
   float f = abs(h1 - h0) > 1e-9 ? clamp((vc - h0) / (h1 - h0), 0.0, 1.0) : 0.0;
-  float t = (float(lo) + f) / uFps;
+  float t = mix(timeOf(lo), timeOf(hi), f);
   vTau = t - uCamT;
   vec3 Y = X - mix(pathAt(lo), pathAt(hi), f) + uB0;
   vec3 dx = Y - uCamX;
@@ -268,6 +271,8 @@ export function sliceUniforms(path: THREE.Texture, fps: number) {
   return {
     uPath: { value: path },
     uFps: { value: fps },
+    uFrames: { value: 1 },
+    uT0: { value: 0 },
     uNs: { value: new THREE.Vector3() },
     uNwC: { value: 1 },
     uB0: { value: new THREE.Vector3() },

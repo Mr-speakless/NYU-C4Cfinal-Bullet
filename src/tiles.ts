@@ -36,7 +36,8 @@ export function tileCloud(src: THREE.BufferGeometry, per: 1 | 2): { geometry: TH
 export type View = {
   frustum: THREE.Frustum   // the camera's, in slice space
   n: number[]; nwc: number; a: Vec3; cos: number; sin: number; c: number
-  camX: Vec3; camT: number; B0: Vec3; fps: number
+  camX: Vec3; camT: number; B0: Vec3
+  timeOf: (frame: number) => number
 }
 
 const lo: Vec3 = [0, 0, 0], hi: Vec3 = [0, 0, 0], box = new THREE.Box3()
@@ -70,7 +71,8 @@ export function cullTiles(tiles: Tile[], run: Run, h: Float32Array, path: Float3
     // box of dx = X − B(t) + B0 − camX, as centre and half size, and of dw = c(t − camT)
     const centre = [0, 1, 2].map((k) => (mn[k] + mx[k]) / 2 - (lo[k] + hi[k]) / 2 + B0[k] - camX[k])
     const half = [0, 1, 2].map((k) => (mx[k] - mn[k]) / 2 + (hi[k] - lo[k]) / 2 + 0.5)
-    const dwc = view.c * ((first + last) / 2 / view.fps - view.camT), dwe = (view.c * (last - first)) / 2 / view.fps
+    const ta = view.timeOf(first), tb = view.timeOf(last)
+    const dwc = view.c * ((ta + tb) / 2 - view.camT), dwe = (view.c * (tb - ta)) / 2
     // slice position = (I + (cos − 1) a aᵀ) dx − a sin dw
     for (let r = 0; r < 3; r++) {
       let mid = -a[r] * view.sin * dwc, ext = Math.abs(a[r] * view.sin) * dwe

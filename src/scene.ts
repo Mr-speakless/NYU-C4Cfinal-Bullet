@@ -3,8 +3,9 @@ import { alongNormal, dot, embed, makeSlice, offset, reach } from './slice4d'
 import type { Angles, Event4, Vec3, Vec4 } from './slice4d'
 import { clampToPrism } from './world'
 import type { World } from './world'
+import { COPIES, loopPath, loopTime, sourceTime, type LoopMode } from './loop'
 import { cullTiles, tileCloud, type Tile } from './tiles'
-import { FOG, SPOT, bulletMaterial, haloSprite, meshMaterial, pointMaterial, runsOf, sliceUniforms, threadMaterial } from './shader'
+import { FOG, SPOT, bulletMaterial, haloSprite, meshMaterial, pointMaterial, runsOf, sliceUniforms, threadMaterial, type Run } from './shader'
 import { createMinimap } from './minimap'
 
 // ───────────────────────── config ─────────────────────────
@@ -120,10 +121,27 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
   const minimap = createMinimap(mapCanvas, world)
   let mapVisible = true
 
-  // bullet path, flat, for evaluating h on the CPU
-  const pathData = world.path.image.data as Float32Array
+  // ───── the loop: the bullet's path laid out before and after the shot, for the shader and for the CPU ─────
   const N = world.frameCount
-  const h = new Float32Array(N)
+  const loops = Object.fromEntries((['mirror', 'wrap'] as const).map((mode) => {
+    const data = loopPath(world.path.image.data as Float32Array, mode)
+    const texture = new THREE.DataTexture(data, data.length / 4, 1, THREE.RGBAFormat, THREE.FloatType)
+    texture.minFilter = texture.magFilter = THREE.NearestFilter
+    texture.needsUpdate = true
+    return [mode, { data, texture }]
+  })) as Record<LoopMode, { data: Float32Array; texture: THREE.DataTexture }>
+  let loop: LoopMode = 'mirror'
+  uniforms.uPath.value = loops[loop].texture
+  uniforms.uFrames.value = N
+  uniforms.uT0.value = loopTime(0, N, world.fps)
+  const h = new Float32Array((2 * COPIES + 1) * N)
+  const timeOf = (i: number) => loopTime(i, N, world.fps)
+  // the whole city, to leave out the parts of the loop the slice never reaches
+  const cityBox = new THREE.Box3()
+  for (const g of [...world.meshes.map((m) => m.geometry), world.points, world.threads, world.ground]) {
+    g.computeBoundingBox()
+    cityBox.union(g.boundingBox!)
+  }
 
   // ───── state ─────
   const angles: Angles = { ax: 0, ay: 0, az: 0 }
@@ -306,7 +324,11 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
       const t0 = tOf(cam.w)
       const sgn = slice.cos >= 0 ? 1 : -1
       let w = cam.w + play.dir * sgn * c * play.speed * dt
-      if (Math.abs(w) > hw()) { w = Math.sign(w) * hw(); play.dir = -play.dir }
+      // past an end: a mirrored loop turns back, a joined one carries on from the other end
+      if (Math.abs(w) > hw()) {
+        if (loop === 'wrap') w -= Math.sign(w) * 2 * hw()
+        else { w = Math.sign(w) * hw(); play.dir = -play.dir }
+      }
       cam = { x: cam.x, w }
       stayInCity(t0)
       dirty = true
@@ -345,14 +367,29 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
 
     // h over the frames, and the runs it splits into
     const nwc = slice.n[3] * c
-    for (let i = 0; i < N; i++) {
-      h[i] = -(slice.n[0] * pathData[i * 4] + slice.n[1] * pathData[i * 4 + 1] + slice.n[2] * pathData[i * 4 + 2]) + (nwc * i) / world.fps
+    const pathData = loops[loop].data
+    for (let i = 0; i < h.length; i++) {
+      h[i] = -(slice.n[0] * pathData[i * 4] + slice.n[1] * pathData[i * 4 + 1] + slice.n[2] * pathData[i * 4 + 2]) + nwc * timeOf(i)
     }
-    const runs = runsOf(h, MAX_RUNS)
+    // the range of −K over the city: runs outside it show nothing
+    let vmin = nwc * camT, vmax = vmin
+    for (let k = 0; k < 3; k++) {
+      const p = -slice.n[k] * (cityBox.min.getComponent(k) + B0[k] - cam.x[k]), q = -slice.n[k] * (cityBox.max.getComponent(k) + B0[k] - cam.x[k])
+      vmin += Math.min(p, q); vmax += Math.max(p, q)
+    }
+    // edge-on in time, every copy would be the same picture drawn again: keep to the real shot
+    const edgeOn = Math.abs(nwc) < 1e-3
+    const runs: Run[] = []
+    for (let j = 0; j <= 2 * COPIES; j++) {
+      if (edgeOn && j !== COPIES) continue
+      for (const r of runsOf(h.subarray(j * N, (j + 1) * N), MAX_RUNS)) {
+        if (r.hi >= vmin && r.lo <= vmax) runs.push({ ...r, i0: r.i0 + j * N, i1: r.i1 + j * N })
+      }
+    }
 
     viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
     frustum.setFromProjectionMatrix(viewProjection)
-    const view = { frustum, n: slice.n, nwc, a: slice.a, cos: slice.cos, sin: slice.sin, c, camX: cam.x, camT, B0, fps: world.fps }
+    const view = { frustum, n: slice.n, nwc, a: slice.a, cos: slice.cos, sin: slice.sin, c, camX: cam.x, camT, B0, timeOf }
     renderer.clear()
     for (const r of runs) {
       cullTiles(tiles, r, h, pathData, view)
@@ -368,9 +405,10 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
     halo.visible = false
     if (Math.abs(nwc) > 1e-6) {
       const tb = camT - (slice.n[0] * (B0[0] - cam.x[0]) + slice.n[1] * (B0[1] - cam.x[1]) + slice.n[2] * (B0[2] - cam.x[2])) / nwc
-      if (tb >= 0 && tb <= T) {
-        world.bulletMatrix(tb, M)
-        const b = world.bulletAt(tb)
+      if (tb >= -COPIES * T && tb <= (COPIES + 1) * T) {
+        const shown = sourceTime(tb, T, loop)   // the moment of the shot that the loop shows then
+        world.bulletMatrix(shown, M)
+        const b = world.bulletAt(shown)
         D.makeTranslation(B0[0] - b[0], B0[1] - b[1], B0[2] - b[2]).multiply(M)
         // slice-space map at a fixed moment: r = d + a((cos − 1)(d·a)) − a sin·c(tb − camT), with d = x − camX
         const [ax, ay, az] = slice.a, k = slice.cos - 1, dw = c * (tb - camT)
@@ -455,6 +493,13 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
       settle()
       emit(performance.now(), true)
     },
+    /** How time goes on past the ends of the shot. */
+    setLoop(mode: LoopMode) {
+      loop = mode
+      uniforms.uPath.value = loops[mode].texture
+      play.dir = 1
+      emit(performance.now(), true)
+    },
     setContours(on: boolean) { uniforms.uContours.value = on ? 1 : 0 },
     /** Ride beside the bullet (the city streams past) instead of staying put in the city. */
     setRide(on: boolean) { ride = on },
@@ -479,6 +524,7 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
       removeEventListener('blur', onBlur)
       minimap.dispose()
       shadowTarget.dispose()
+      for (const l of Object.values(loops)) l.texture.dispose()
       ;(halo.material as THREE.SpriteMaterial).map?.dispose()
       ;(halo.material as THREE.Material).dispose()
       for (const m of mats) m.dispose()

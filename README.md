@@ -11,7 +11,7 @@ In the Blender file the city stands still and the bullet flies through it. Here 
 - **Speed**: the shot plays 3× faster than in Blender (72 s → 24 s), set by `SPEEDUP` in `src/world.ts`.
 - **Camera**: starts just behind the bullet and keeps that place beside it — the bullet is the still centre and the city streams past. The camera space only limits walking; time passing never pushes the camera. Turn off *Ride with the bullet* to stay put in the city instead and watch the bullet fly away.
 - **Look**: dark world lit only by `Spot.001` (straight down from 32 m, with shadows from a one-off shadow map); the bullet glows; point-cloud buildings glow faintly.
-- **Time**: does not loop. Playback runs to the end of the shot and back (ping-pong); past either end there is nothing.
+- **Time**: loops past both ends, so a tilted slice never runs into nothing. *Join end to start* off: the shot mirrors back and forth (a symmetric crease at each seam, playback bounces). On: the end is joined to the start (the city jumps at the seam, playback starts over). Three copies are laid out on each side.
 - Hidden `GangCar2` and the lights are left out.
 
 ## Updating the scene
@@ -36,6 +36,7 @@ This writes `public/scene/scene.glb` (static meshes) and `public/scene/scene.jso
 - [`src/slice4d.ts`](src/slice4d.ts) — the slice maths, unchanged from the test room.
 - [`src/world.ts`](src/world.ts) — loads the scene, samples the point cloud, holds the bullet path and the camera space.
 - [`src/shader.ts`](src/shader.ts) — slices the city per vertex: every city point moves the same way, so the moment it meets the slice solves one 1D equation, found by binary search over the bullet path. Where the slice folds back in time the city is drawn more than once. `node src/slice-mesh.check.ts` checks it against `slice4d`.
+- [`src/loop.ts`](src/loop.ts) — the bullet's path repeated before and after the shot, mirrored or joined. `node src/loop.check.ts` checks it.
 - [`src/tiles.ts`](src/tiles.ts) — cuts the point and thread clouds into map tiles and, for each run of the slice, draws only the tiles whose sliced image can be in view.
 - [`src/subdivide.ts`](src/subdivide.ts) — cuts big triangles (the road is two triangles 134 m across) into ≤ 1.5 m pieces, so flat surfaces bend and tear correctly in a tilted slice; shared edges get matching points, so no cracks open. `node src/subdivide.check.ts` checks it.
 - [`src/scene.ts`](src/scene.ts) — camera, ping-pong playback, the moving camera-space limit, the bullet. [`src/minimap.ts`](src/minimap.ts) — the spacetime map.
