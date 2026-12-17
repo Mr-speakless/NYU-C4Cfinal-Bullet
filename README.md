@@ -6,7 +6,7 @@ In the Blender file the city stands still and the bullet flies through it. Here 
 
 - **Camera space**: `CameraMovementSpace` (a vertical prism) is the limit on where you can walk. It belongs to the city, so it moves with it while time plays.
 - **Point clouds**: every building, the bank and Luka's home included, is drawn in its texture colours, additively: walls as unbroken vertical threads, each with its own warm or cool shade, like brushed metal, with light slowly falling down it like a waterfall (`uFlowSpeed`, `uFlowLength`); roofs and ledges as points.
-- **Ground**: a fine, see-through cloud of plain grey points with a faint glow, no grid.
+- **Ground**: fine, see-through grey threads running along the street (north–south on the main street, east–west on the cross street), with a gentler version of the flow.
 - **Metal**: the vehicles, the robot and the armoured police have sharp highlights and a mirrored night sky.
 - **Speed**: the shot plays 3× faster than in Blender (72 s → 24 s), set by `SPEEDUP` in `src/world.ts`.
 - **Camera**: starts just behind the bullet and keeps that place beside it — the bullet is the still centre and the city streams past. The camera space only limits walking; time passing never pushes the camera. Turn off *Ride with the bullet* to stay put in the city instead and watch the bullet fly away.

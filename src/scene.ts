@@ -5,7 +5,7 @@ import { clampToPrism } from './world'
 import type { World } from './world'
 import { COPIES, loopPath, loopTime, sourceTime, type LoopMode } from './loop'
 import { cullTiles, tileCloud, type Tile } from './tiles'
-import { FOG, SPOT, bulletMaterial, haloSprite, meshMaterial, pointMaterial, ribbons, runsOf, sliceUniforms, threadMaterial, type Run } from './shader'
+import { FOG, SPOT, bulletMaterial, groundThreadMaterial, haloSprite, meshMaterial, pointMaterial, ribbons, runsOf, sliceUniforms, threadMaterial, type Run } from './shader'
 import { createMinimap } from './minimap'
 
 // ───────────────────────── config ─────────────────────────
@@ -76,7 +76,7 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
   }
   addCloud(world.points, 1, pointMaterial(uniforms))
   addCloud(world.threads, 2, threadMaterial(uniforms))
-  addCloud(world.ground, 1, pointMaterial(uniforms, { strength: 0.055, tint: 0 }))
+  addCloud(world.ground, 2, groundThreadMaterial(uniforms))
   const frustum = new THREE.Frustum(), viewProjection = new THREE.Matrix4()
 
   // ───── the spotlight's shadow map. The city is rigid in its own frame, so this is rendered once. ─────

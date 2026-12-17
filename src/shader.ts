@@ -221,10 +221,12 @@ varying vec3 vColor;
 varying vec3 vWorldP;
 varying vec3 vSheen;
 varying vec2 vFlow;       // this thread's own offset and speed in the falling light
+varying float vAlong;     // metres along the thread
 void main() {
   vec3 X = mix(iStart, iEnd, position.y);
   vColor = mix(iColor0, iColor1, position.y);
   vWorldP = X;
+  vAlong = X.y;
   // X.xz picks the thread (it is constant along one), broader locks of threads vary too
   float a = fract(sin(dot(floor(X.xz / 0.045 + 0.5), vec2(127.1, 311.7))) * 43758.5453);
   float b = fract(sin(dot(floor(X.xz / 0.045 + 0.5), vec2(269.5, 183.3))) * 24634.6345);
@@ -255,19 +257,61 @@ varying vec3 vColor;
 varying vec3 vWorldP;
 varying vec3 vSheen;
 varying vec2 vFlow;
+varying float vAlong;
+uniform float uToneMix;    // how far the gradient goes from warm to cool
+uniform float uContrast;   // how strong the gradient is
 void main() {
   if (vV < uRange.x - 1e-4 || vV > uRange.y - 1e-4) discard;   // half-open, so where two runs meet only one draws
   // flowing water: the whole thread is lit, shading smoothly from a bright head up through a long tail into the
   // next one, and from warm to cool; the shading slides down
-  float u = fract((vWorldP.y + uClock * uFlowSpeed * vFlow.y) / uFlowLength + vFlow.x);
+  float u = fract((vAlong + uClock * uFlowSpeed * vFlow.y) / uFlowLength + vFlow.x);
   float fall = smoothstep(0.0, 0.14, u) * pow(1.0 - smoothstep(0.14, 1.0, u), 1.6);   // bright head, long tail
   vec3 tone = mix(vec3(0.62, 0.82, 1.25), vec3(1.3, 1.12, 0.95), fall);
   vec3 col = mix(vColor, uGlow * dot(vColor, vec3(0.3, 0.6, 0.1)) * 1.4, uGlowMix) * vSheen * 1.5 * (1.0 + 0.8 * spotAt(vWorldP));
   col = col / (1.0 + 0.9 * col);                  // keep bright threads short of white, or the shading is lost
-  col *= tone * (0.3 + 2.1 * fall);
+  col *= mix(vec3(1.0), tone, uToneMix) * mix(1.0, 0.3 + 2.1 * fall, uContrast);
   if (uContours > 0.5) col = contours(col, vTau);
   col *= 1.0 - smoothstep(0.3 * uMaxDist, uMaxDist, vDist);
   gl_FragColor = vec4(pow(clamp(col * uGlowStrength, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+}`
+
+// The ground: the same ribbons lying along the street. They run in any direction on screen, so the width is
+// laid across the line as seen, which needs both ends.
+const groundThreadVertex = /* glsl */ `
+${common}
+uniform float uPxScale;
+uniform float uThreadWidth;
+attribute vec3 iStart;
+attribute vec3 iEnd;
+attribute vec3 iColor0;
+attribute vec3 iColor1;
+varying vec3 vColor;
+varying vec3 vWorldP;
+varying vec3 vSheen;
+varying vec2 vFlow;
+varying float vAlong;
+void main() {
+  bool far = position.y > 0.5;
+  vec3 X = far ? iEnd : iStart;
+  vColor = far ? iColor1 : iColor0;
+  vWorldP = X;
+  vAlong = X.x + X.z;
+  // the lane is whichever coordinate the piece keeps constant
+  bool zAxis = abs(iEnd.z - iStart.z) > abs(iEnd.x - iStart.x);
+  vec2 lane = vec2(floor((zAxis ? X.x : X.z) / 0.06 + 0.5), (zAxis ? 1.0 : 2.0) + floor(X.y * 20.0));
+  float a = fract(sin(dot(lane, vec2(127.1, 311.7))) * 43758.5453);
+  float b = fract(sin(dot(lane, vec2(269.5, 183.3))) * 24634.6345);
+  vSheen = vec3(0.25 + 1.6 * a * a);
+  vFlow = vec2(b, 0.8 + 0.4 * a);
+  // the other end first: slicePos leaves its varyings for the point it was last called with
+  vec3 other = (viewMatrix * vec4(slicePos(far ? iStart : iEnd), 1.0)).xyz;
+  vec4 mv = viewMatrix * vec4(slicePos(X), 1.0);
+  vec3 tangent = far ? mv.xyz - other : other - mv.xyz;
+  vec3 across = cross(tangent, mv.xyz);
+  float width = max(uThreadWidth * 0.6, 1.2 * max(-mv.z, 0.05) / uPxScale);   // metres, at least a pixel or so
+  if (dot(across, across) > 1e-12) mv.xyz += normalize(across) * position.x * width * 0.5;
+  vDist = -mv.z;
+  gl_Position = projectionMatrix * mv;
 }`
 
 // The bullet does not move in display space, so it is placed on the CPU and only needs plain texturing.
@@ -300,6 +344,8 @@ export function sliceUniforms(path: THREE.Texture, fps: number) {
     uClock: { value: 0 },
     uFlowSpeed: { value: 2.4 },
     uFlowLength: { value: 4.0 },
+    uToneMix: { value: 1 },
+    uContrast: { value: 1 },
     uThreadWidth: { value: 0.022 },
     uViewWidth: { value: 1000 },
     uT0: { value: 0 },
@@ -370,6 +416,17 @@ export function ribbons(lines: THREE.BufferGeometry) {
   }
   g.instanceCount = lines.attributes.position.count / 2
   return g
+}
+
+export function groundThreadMaterial(u: SliceUniforms) {
+  return new THREE.ShaderMaterial({
+    vertexShader: groundThreadVertex, fragmentShader: threadFragment, side: THREE.DoubleSide,
+    uniforms: {
+      ...u, uGlowStrength: { value: 0.11 }, uGlowMix: { value: 0 }, uToneMix: { value: 0.25 }, uContrast: { value: 0.65 },
+      uFlowSpeed: { value: 1.6 }, uFlowLength: { value: 6 },
+    },
+    blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
+  })
 }
 
 export function bulletMaterial(map: THREE.Texture | null) {
