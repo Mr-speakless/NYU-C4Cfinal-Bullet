@@ -206,27 +206,39 @@ void main() {
   gl_FragColor = vec4(pow(clamp(col * a, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
 }`
 
-// Walls are unbroken vertical lines. Each thread has its own shade, warm or cool, like brushed metal.
+// Walls are unbroken vertical ribbons, a few pixels wide: one instance per piece, its four corners being
+// (position.x = side, position.y = which end). Each thread has its own shade, warm or cool, like brushed metal.
 const threadVertex = /* glsl */ `
 ${common}
-attribute vec3 color;
+uniform float uPxScale;     // pixels per metre at distance 1
+uniform float uViewWidth;   // drawing buffer width, pixels
+uniform float uThreadWidth; // metres (never thinner than a pixel on screen)
+attribute vec3 iStart;
+attribute vec3 iEnd;
+attribute vec3 iColor0;
+attribute vec3 iColor1;
 varying vec3 vColor;
 varying vec3 vWorldP;
 varying vec3 vSheen;
 varying vec2 vFlow;       // this thread's own offset and speed in the falling light
 void main() {
-  vColor = color;
-  vWorldP = position;
-  // position.xz picks the thread (it is constant along one), broader locks of threads vary too
-  float a = fract(sin(dot(floor(position.xz / 0.055 + 0.5), vec2(127.1, 311.7))) * 43758.5453);
-  float b = fract(sin(dot(floor(position.xz / 0.055 + 0.5), vec2(269.5, 183.3))) * 24634.6345);
-  float lock = fract(sin(dot(floor(position.xz / 0.6), vec2(41.3, 289.1))) * 15731.743);
+  vec3 X = mix(iStart, iEnd, position.y);
+  vColor = mix(iColor0, iColor1, position.y);
+  vWorldP = X;
+  // X.xz picks the thread (it is constant along one), broader locks of threads vary too
+  float a = fract(sin(dot(floor(X.xz / 0.045 + 0.5), vec2(127.1, 311.7))) * 43758.5453);
+  float b = fract(sin(dot(floor(X.xz / 0.045 + 0.5), vec2(269.5, 183.3))) * 24634.6345);
+  float lock = fract(sin(dot(floor(X.xz / 0.6), vec2(41.3, 289.1))) * 15731.743);
   vec3 hue = b < 0.5 ? mix(vec3(0.55, 0.85, 1.45), vec3(1.0), b * 2.0) : mix(vec3(1.0), vec3(1.45, 1.0, 0.62), b * 2.0 - 1.0);
   vSheen = hue * (0.12 + 1.9 * a * a * a) * (0.45 + 1.1 * lock);
-  vFlow = vec2(b * 7.0 + lock * 3.0, 0.75 + 0.5 * fract(a * 7.31));
-  vec4 mv = viewMatrix * vec4(slicePos(position), 1.0);
+  // every thread flows on its own, so no bands line up across a wall
+  vFlow = vec2(fract(a * 91.7 + b * 37.3) * 200.0, 0.75 + 0.5 * fract(a * 7.31));
+  vec4 mv = viewMatrix * vec4(slicePos(X), 1.0);
   vDist = -mv.z;
   gl_Position = projectionMatrix * mv;
+  // widen across the screen (the threads stand roughly upright)
+  float px = clamp(uThreadWidth * uPxScale / max(vDist, 0.05), 1.0, 3.5);
+  gl_Position.x += position.x * px / uViewWidth * gl_Position.w;
 }`
 
 const threadFragment = /* glsl */ `
@@ -241,12 +253,18 @@ varying vec3 vColor;
 varying vec3 vWorldP;
 varying vec3 vSheen;
 varying vec2 vFlow;
+// smooth 1D value noise, 0…1
+float cellValue(float i) { return fract(sin(mod(i, 289.0) * 12.9898) * 43758.5453); }
+float noise(float x) {
+  float i = floor(x), f = fract(x);
+  return mix(cellValue(i), cellValue(i + 1.0), f * f * (3.0 - 2.0 * f));
+}
 void main() {
   if (vV < uRange.x - 1e-4 || vV > uRange.y - 1e-4) discard;   // half-open, so where two runs meet only one draws
-  // falling water: bright heads slide down the thread, each with a tail fading above it (averages about 1)
-  float u = fract((vWorldP.y + uClock * uFlowSpeed * vFlow.y) / uFlowLength + vFlow.x);
-  float tail = 1.0 - u;
-  float gleam = 0.5 + 2.0 * tail * tail * tail * smoothstep(0.0, 0.05, u);
+  // flowing water: the thread is lit all along; uneven, drawn-out light slides down it, never repeating
+  // in step and never going dark
+  float x = (vWorldP.y + uClock * uFlowSpeed * vFlow.y) / uFlowLength + vFlow.x;
+  float gleam = 0.35 + 0.85 * noise(x) + 0.55 * noise(x * 3.3 + 17.0);
   vec3 col = mix(vColor, uGlow * dot(vColor, vec3(0.3, 0.6, 0.1)) * 1.4, uGlowMix) * vSheen * gleam * 1.5 * (1.0 + 0.8 * spotAt(vWorldP));
   if (uContours > 0.5) col = contours(col, vTau);
   col *= 1.0 - smoothstep(0.3 * uMaxDist, uMaxDist, vDist);
@@ -281,8 +299,10 @@ export function sliceUniforms(path: THREE.Texture, fps: number) {
     uFps: { value: fps },
     uFrames: { value: 1 },
     uClock: { value: 0 },
-    uFlowSpeed: { value: 0.9 },
-    uFlowLength: { value: 3.2 },
+    uFlowSpeed: { value: 2.2 },
+    uFlowLength: { value: 2.4 },
+    uThreadWidth: { value: 0.022 },
+    uViewWidth: { value: 1000 },
     uT0: { value: 0 },
     uNs: { value: new THREE.Vector3() },
     uNwC: { value: 1 },
@@ -334,9 +354,23 @@ export function pointMaterial(u: SliceUniforms, { strength = u.uGlowStrength.val
 export function threadMaterial(u: SliceUniforms) {
   return new THREE.ShaderMaterial({
     vertexShader: threadVertex, fragmentShader: threadFragment,
-    uniforms: { ...u, uGlowStrength: { value: 0.13 } },
+    uniforms: { ...u, uGlowStrength: { value: 0.07 } }, side: THREE.DoubleSide,
     blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
   })
+}
+
+/** Turn line segments (two vertices per piece) into ribbon instances, sharing the same arrays. */
+export function ribbons(lines: THREE.BufferGeometry) {
+  const g = new THREE.InstancedBufferGeometry()
+  g.setAttribute('position', new THREE.Float32BufferAttribute([-1, 0, 0, 1, 0, 0, -1, 1, 0, 1, 1, 0], 3))
+  g.setIndex([0, 1, 2, 2, 1, 3])
+  for (const [attribute, a, b] of [['position', 'iStart', 'iEnd'], ['color', 'iColor0', 'iColor1']] as const) {
+    const buffer = new THREE.InstancedInterleavedBuffer(lines.attributes[attribute].array as Float32Array, 6)
+    g.setAttribute(a, new THREE.InterleavedBufferAttribute(buffer, 3, 0))
+    g.setAttribute(b, new THREE.InterleavedBufferAttribute(buffer, 3, 3))
+  }
+  g.instanceCount = lines.attributes.position.count / 2
+  return g
 }
 
 export function bulletMaterial(map: THREE.Texture | null) {

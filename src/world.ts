@@ -27,10 +27,10 @@ const GROUND_STEP_FAR = 0.11
 const GROUND_NEAR_M = 9
 const GROUND_GREY = 0x8c8c8c
 /** Walls are drawn as unbroken vertical threads: their spacing near and far (far must be a multiple of near). */
-const THREAD_GAP = 0.055
-const THREAD_GAP_FAR = 0.11
+const THREAD_GAP = 0.045
+const THREAD_GAP_FAR = 0.135
 /** Longest piece of a thread, metres: short enough to bend with the slice and to follow the texture. */
-const THREAD_PIECE = 0.6
+const THREAD_PIECE = 1.2
 /** Vehicles, the robot and the armoured police get a metallic finish. */
 const METAL = /^(GangCar|Police|tripo_node_(29226139|0a0c0cba|bad52f02|c92a30f6))/
 /** Roof points per square metre: near the walkable space, and far from it. */

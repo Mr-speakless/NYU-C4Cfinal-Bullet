@@ -5,7 +5,7 @@ import { clampToPrism } from './world'
 import type { World } from './world'
 import { COPIES, loopPath, loopTime, sourceTime, type LoopMode } from './loop'
 import { cullTiles, tileCloud, type Tile } from './tiles'
-import { FOG, SPOT, bulletMaterial, haloSprite, meshMaterial, pointMaterial, runsOf, sliceUniforms, threadMaterial, type Run } from './shader'
+import { FOG, SPOT, bulletMaterial, haloSprite, meshMaterial, pointMaterial, ribbons, runsOf, sliceUniforms, threadMaterial, type Run } from './shader'
 import { createMinimap } from './minimap'
 
 // ───────────────────────── config ─────────────────────────
@@ -67,7 +67,7 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
   const tiles: Tile[] = []
   const addCloud = (geometry: THREE.BufferGeometry, per: 1 | 2, material: THREE.ShaderMaterial) => {
     for (const t of tileCloud(geometry, per)) {
-      const object = per === 1 ? new THREE.Points(t.geometry, material) : new THREE.LineSegments(t.geometry, material)
+      const object = per === 1 ? new THREE.Points(t.geometry, material) : new THREE.Mesh(ribbons(t.geometry), material)
       object.frustumCulled = false   // culled by cullTiles, which knows where the slice puts them
       object.renderOrder = 1
       city.add(object)
@@ -288,6 +288,7 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
     camera.updateProjectionMatrix()
     // pixels covered by one metre at a distance of one metre, for point sizes
     uniforms.uPxScale.value = (ht * renderer.getPixelRatio()) / (2 * Math.tan(THREE.MathUtils.degToRad(FOV) / 2))
+    uniforms.uViewWidth.value = renderer.domElement.width
   }
   const ro = new ResizeObserver(resize)
   ro.observe(stage)
