@@ -26,14 +26,17 @@ const GROUND_STEP = 0.055
 const GROUND_STEP_FAR = 0.11
 const GROUND_NEAR_M = 9
 const GROUND_GREY = 0x8c8c8c
-/** Building points on walls are pulled into vertical threads this far apart, metres. */
-const THREAD = 0.07
+/** Walls are drawn as unbroken vertical threads: their spacing near and far (far must be a multiple of near). */
+const THREAD_GAP = 0.11
+const THREAD_GAP_FAR = 0.22
+/** Longest piece of a thread, metres: short enough to bend with the slice and to follow the texture. */
+const THREAD_PIECE = 0.5
 /** Vehicles, the robot and the armoured police get a metallic finish. */
 const METAL = /^(GangCar|Police|tripo_node_(29226139|0a0c0cba|bad52f02|c92a30f6))/
-/** Building points per square metre: near the walkable space, and far from it (all scaled to fit POINTS_MAX). */
+/** Roof points per square metre: near the walkable space, and far from it. */
 const POINTS_NEAR = 34
-const POINTS_FAR = 17
-const POINTS_MAX = 1_400_000
+const POINTS_FAR = 16
+const POINTS_MAX = 900_000
 /**
  * Longest triangle edge allowed, metres. The slice bends space, but a triangle is drawn flat between its
  * corners, so big ones (the road is two triangles 134 m across) must be cut up to bend and tear correctly.
@@ -65,6 +68,8 @@ export type World = {
   meshes: { name: string; geometry: THREE.BufferGeometry; map: THREE.Texture | null; metal: boolean }[]
   /** building points: world position, texture colour (linear), size in metres */
   points: THREE.BufferGeometry
+  /** wall threads: line segments (position and colour per end) */
+  threads: THREE.BufferGeometry
   /** ground points, same attributes */
   ground: THREE.BufferGeometry
   /** surfaces of the point-cloud buildings that still cast the spotlight's shadow */
@@ -191,34 +196,85 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
     return d
   }
 
-  // ───── building points: sample the surfaces, colour from each building's own texture ─────
-  const wanted = cloudSources.map((c) => area(c.geometry) * POINTS_NEAR)
-  // about two thirds of the samples survive the thinning below
-  const scaleDown = Math.min(1, POINTS_MAX / (0.65 * wanted.reduce((a, b) => a + b, 0)))
   const sp = new THREE.Vector3(), sn = new THREE.Vector3(), suv = new THREE.Vector2(), col = new THREE.Color()
+  const farness = (x: number, z: number) => THREE.MathUtils.clamp((fromSpace(x, z) - 6) / 20, 0, 1)
+  /** the texture's colour at (u, v), linear, written into `col` */
+  const texel = (px: ReturnType<typeof pixelsOf>, u: number, v: number) => {
+    if (!px) return col.set(0xb8bcc4)
+    const x = Math.min(px.w - 1, Math.max(0, Math.floor((u - Math.floor(u)) * px.w)))
+    const y = Math.min(px.h - 1, Math.max(0, Math.floor((v - Math.floor(v)) * px.h)))
+    const o = (y * px.w + x) * 4
+    return col.setRGB(px.data[o] / 255, px.data[o + 1] / 255, px.data[o + 2] / 255, THREE.SRGBColorSpace)
+  }
+
+  // ───── buildings: walls become vertical threads, roofs and ledges points; colours from each building's texture ─────
   const P: number[] = [], C: number[] = [], S: number[] = []
+  const LP: number[] = [], LC: number[] = []
+  const wanted = cloudSources.map((c) => area(c.geometry) * POINTS_NEAR)
+  // only the faces that are not walls keep points: roughly a quarter of the samples
+  const scaleDown = Math.min(1, POINTS_MAX / (0.2 * wanted.reduce((a, b) => a + b, 0)))
+  const tri = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()]
+  const e1 = new THREE.Vector3(), e2 = new THREE.Vector3()
   cloudSources.forEach((src, si) => {
-    const sampler = new MeshSurfaceSampler(src).build()
     const map = (src.material as THREE.MeshStandardMaterial).map
     const px = map ? pixelsOf(map) : null
+
+    // threads: cut each wall triangle with vertical planes fixed to the city, so threads run on across triangles
+    const pos = src.geometry.attributes.position, uv = src.geometry.attributes.uv, idx = src.geometry.index
+    const n = idx ? idx.count : pos.count
+    for (let f = 0; f < n; f += 3) {
+      const id = [0, 1, 2].map((k) => (idx ? idx.getX(f + k) : f + k))
+      tri.forEach((v, k) => v.fromBufferAttribute(pos, id[k]))
+      sn.crossVectors(e1.subVectors(tri[1], tri[0]), e2.subVectors(tri[2], tri[0])).normalize()
+      if (!(Math.abs(sn.y) < 0.7)) continue
+      // s runs along the wall, o through it
+      const alongZ = Math.abs(sn.x) > Math.abs(sn.z)
+      const s = tri.map((v) => (alongZ ? v.z : v.x)), o = tri.map((v) => (alongZ ? v.x : v.z))
+      const cx = (tri[0].x + tri[1].x + tri[2].x) / 3, cz = (tri[0].z + tri[1].z + tri[2].z) / 3
+      const gap = farness(cx, cz) > 0.35 ? THREAD_GAP_FAR : THREAD_GAP
+      for (let k = Math.ceil(Math.min(...s) / gap); k * gap <= Math.max(...s); k++) {
+        const s0 = k * gap
+        const hits: { y: number; o: number; u: number; v: number }[] = []
+        for (let a = 0; a < 3; a++) {
+          const b = (a + 1) % 3
+          if ((s[a] <= s0) === (s[b] <= s0)) continue
+          const t = (s0 - s[a]) / (s[b] - s[a])
+          const lerp = (p: number, q: number) => p + (q - p) * t
+          hits.push({
+            y: lerp(tri[a].y, tri[b].y), o: lerp(o[a], o[b]),
+            u: uv ? lerp(uv.getX(id[a]), uv.getX(id[b])) : 0, v: uv ? lerp(uv.getY(id[a]), uv.getY(id[b])) : 0,
+          })
+        }
+        if (hits.length !== 2) continue
+        const [lo, hi] = hits[0].y < hits[1].y ? hits : [hits[1], hits[0]]
+        if (hi.y - lo.y < 0.01) continue
+        const pieces = Math.ceil((hi.y - lo.y) / THREAD_PIECE)
+        for (let q = 0; q < pieces; q++) for (const t of [q / pieces, (q + 1) / pieces]) {
+          const y = lo.y + (hi.y - lo.y) * t, oo = lo.o + (hi.o - lo.o) * t
+          LP.push(alongZ ? oo : s0, y, alongZ ? s0 : oo)
+          texel(px, lo.u + (hi.u - lo.u) * t, lo.v + (hi.v - lo.v) * t)
+          LC.push(col.r, col.g, col.b)
+        }
+      }
+    }
+
+    // points for everything that is not a wall
+    const sampler = new MeshSurfaceSampler(src).build()
     const count = Math.round(wanted[si] * scaleDown)
     for (let i = 0; i < count; i++) {
       sampler.sample(sp, sn, undefined, suv)
-      if (sn.y < -0.7 && sp.y < 0.6) continue   // undersides resting on the ground are never seen
-      const far = THREE.MathUtils.clamp((fromSpace(sp.x, sp.z) - 6) / 20, 0, 1)
-      const density = THREE.MathUtils.lerp(POINTS_NEAR, POINTS_FAR, far)
+      if (Math.abs(sn.y) < 0.7) continue                // walls are threads
+      if (sn.y < -0.7 && sp.y < 0.6) continue           // undersides resting on the ground are never seen
+      const density = THREE.MathUtils.lerp(POINTS_NEAR, POINTS_FAR, farness(sp.x, sp.z))
       if (Math.random() * POINTS_NEAR > density) continue
-      if (px) {
-        const x = Math.min(px.w - 1, Math.max(0, Math.floor((suv.x - Math.floor(suv.x)) * px.w)))
-        const y = Math.min(px.h - 1, Math.max(0, Math.floor((suv.y - Math.floor(suv.y)) * px.h)))
-        const o = (y * px.w + x) * 4
-        col.setRGB(px.data[o] / 255, px.data[o + 1] / 255, px.data[o + 2] / 255, THREE.SRGBColorSpace)
-      } else col.set(0xb8bcc4)
-      // on walls, line the points up into vertical threads (they move by a few centimetres at most)
-      if (Math.abs(sn.y) < 0.7) { sp.x = (Math.floor(sp.x / THREAD) + 0.5) * THREAD; sp.z = (Math.floor(sp.z / THREAD) + 0.5) * THREAD }
+      texel(px, suv.x, suv.y)
       P.push(sp.x, sp.y, sp.z); C.push(col.r, col.g, col.b); S.push(0.24 / Math.sqrt(density * scaleDown))
     }
   })
+  const threads = new THREE.BufferGeometry()
+  threads.setAttribute('position', new THREE.Float32BufferAttribute(LP, 3))
+  threads.setAttribute('color', new THREE.Float32BufferAttribute(LC, 3))
+  if (import.meta.env.DEV) console.info(`threads ${LP.length / 6}, roof points ${P.length / 3}`)
   const cloudGeometry = (p: number[], c: number[], s: number[]) => {
     const g = new THREE.BufferGeometry()
     g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3))
@@ -270,7 +326,7 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
     for (const y of [cs.yMin, cs.yMax]) half[1] = Math.max(half[1], Math.abs(y - p.y + B0[1]))
   }
 
-  return { duration, fps, path, frameCount, B0, bulletAt, bulletMatrix, cameraSpace: cs, half, meshes, points, ground, casters, bullet, landmarks }
+  return { duration, fps, path, frameCount, B0, bulletAt, bulletMatrix, cameraSpace: cs, half, meshes, points, threads, ground, casters, bullet, landmarks }
 }
 
 // ───────────────────────── camera space ─────────────────────────

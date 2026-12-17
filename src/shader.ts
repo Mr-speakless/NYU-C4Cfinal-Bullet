@@ -172,35 +172,14 @@ ${common}
 uniform float uPxScale;    // pixels per metre at distance 1
 attribute vec3 color;
 attribute float aSize;     // metres
-uniform float uStreak;     // 0: round dots; 1: brushed vertical strands
 varying vec3 vColor;
 varying vec3 vWorldP;
-varying float vThin;       // width of the dash as a share of its height
-varying vec3 vSheen;       // this strand's own shade
 void main() {
   vColor = color;
   vWorldP = position;
   vec4 mv = viewMatrix * vec4(slicePos(position), 1.0);
   vDist = -mv.z;
-  float dot_ = clamp(aSize * uPxScale / max(vDist, 0.05), 1.0, 5.0);
-  vThin = 1.0;
-  vSheen = vec3(1.0);
-  gl_PointSize = dot_;
-  if (uStreak > 0.5) {
-    // every thread (a column fixed to the city) gets its own brightness and hue, like brushed metal
-    vec2 cell = floor(position.xz / 0.07);
-    float a = fract(sin(dot(cell, vec2(127.1, 311.7))) * 43758.5453);
-    float b = fract(sin(dot(cell, vec2(269.5, 183.3))) * 24634.6345);
-    vec3 hue = b < 0.5 ? mix(vec3(0.55, 0.85, 1.45), vec3(1.0), b * 2.0) : mix(vec3(1.0), vec3(1.45, 1.0, 0.62), b * 2.0 - 1.0);
-    // threads also come in broader locks, so the variation still reads from far away
-    float lock = fract(sin(dot(floor(position.xz / 0.42), vec2(41.3, 289.1))) * 15731.743);
-    vec3 lockHue = lock < 0.5 ? vec3(0.66, 0.92, 1.38) : vec3(1.34, 1.0, 0.70);
-    vSheen = hue * lockHue * (0.15 + 1.3 * a * a) * (0.3 + 1.1 * lock * lock) * (0.85 + 0.3 * sin(position.y * 1.7 + a * 40.0));
-    // a dash standing upright: several times taller than wide
-    float tall = clamp(dot_ * (2.2 + 1.6 * a), 3.0, 11.0);
-    gl_PointSize = tall;
-    vThin = clamp(max(1.2, dot_ * 0.45) / tall, 0.05, 1.0);
-  }
+  gl_PointSize = clamp(aSize * uPxScale / max(vDist, 0.05), 1.0, 5.0);
   gl_Position = projectionMatrix * mv;
 }`
 
@@ -209,24 +188,58 @@ ${fragCommon}
 uniform vec3 uGlow;
 uniform float uGlowMix;
 uniform float uGlowStrength;
-uniform float uStreak;
 varying vec3 vColor;
 varying vec3 vWorldP;
-varying float vThin;
-varying vec3 vSheen;
 void main() {
   if (vV < uRange.x - 1e-4 || vV > uRange.y + 1e-4) discard;
   vec2 c = gl_PointCoord - 0.5;
-  c.x /= vThin;
   float r2 = dot(c, c);
   if (r2 > 0.25) discard;
   // glowing: the building's own texture colour, nudged towards a cold light, brighter inside the spotlight
-  vec3 col = mix(vColor, uGlow * dot(vColor, vec3(0.3, 0.6, 0.1)) * 1.4, uGlowMix) * 1.5 * (1.0 + (uStreak > 0.5 ? 0.7 : 1.5) * spotAt(vWorldP));
-  col *= vSheen;
-  float a = uGlowStrength * (1.0 - r2 * 3.0) * (uStreak > 0.5 ? 0.42 : 1.0);
+  vec3 col = mix(vColor, uGlow * dot(vColor, vec3(0.3, 0.6, 0.1)) * 1.4, uGlowMix) * 1.5 * (1.0 + 1.5 * spotAt(vWorldP));
+  float a = uGlowStrength * (1.0 - r2 * 3.0);
   if (uContours > 0.5) col = contours(col, vTau);
   col *= 1.0 - smoothstep(0.3 * uMaxDist, uMaxDist, vDist);
   gl_FragColor = vec4(pow(clamp(col * a, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+}`
+
+// Walls are unbroken vertical lines. Each thread has its own shade, warm or cool, like brushed metal.
+const threadVertex = /* glsl */ `
+${common}
+attribute vec3 color;
+varying vec3 vColor;
+varying vec3 vWorldP;
+varying vec3 vSheen;
+void main() {
+  vColor = color;
+  vWorldP = position;
+  // position.xz picks the thread (it is constant along one), broader locks of threads vary too
+  float a = fract(sin(dot(floor(position.xz / 0.055 + 0.5), vec2(127.1, 311.7))) * 43758.5453);
+  float b = fract(sin(dot(floor(position.xz / 0.055 + 0.5), vec2(269.5, 183.3))) * 24634.6345);
+  float lock = fract(sin(dot(floor(position.xz / 0.6), vec2(41.3, 289.1))) * 15731.743);
+  vec3 hue = b < 0.5 ? mix(vec3(0.55, 0.85, 1.45), vec3(1.0), b * 2.0) : mix(vec3(1.0), vec3(1.45, 1.0, 0.62), b * 2.0 - 1.0);
+  vSheen = hue * (0.12 + 1.9 * a * a * a) * (0.45 + 1.1 * lock);
+  vec4 mv = viewMatrix * vec4(slicePos(position), 1.0);
+  vDist = -mv.z;
+  gl_Position = projectionMatrix * mv;
+}`
+
+const threadFragment = /* glsl */ `
+${fragCommon}
+uniform vec3 uGlow;
+uniform float uGlowMix;
+uniform float uGlowStrength;
+varying vec3 vColor;
+varying vec3 vWorldP;
+varying vec3 vSheen;
+void main() {
+  if (vV < uRange.x - 1e-4 || vV > uRange.y + 1e-4) discard;
+  // a slow shimmer along the thread, so it gleams rather than reading as a ruled line
+  float gleam = 0.75 + 0.45 * sin(vWorldP.y * 1.3 + vSheen.g * 17.0);
+  vec3 col = mix(vColor, uGlow * dot(vColor, vec3(0.3, 0.6, 0.1)) * 1.4, uGlowMix) * vSheen * gleam * 1.5 * (1.0 + 0.8 * spotAt(vWorldP));
+  if (uContours > 0.5) col = contours(col, vTau);
+  col *= 1.0 - smoothstep(0.3 * uMaxDist, uMaxDist, vDist);
+  gl_FragColor = vec4(pow(clamp(col * uGlowStrength, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
 }`
 
 // The bullet does not move in display space, so it is placed on the CPU and only needs plain texturing.
@@ -293,11 +306,19 @@ export function meshMaterial(u: SliceUniforms, map: THREE.Texture | null, metal 
 }
 
 /** `strength` is how bright each point adds up (lower = more see-through), `tint` how far it leans to the cold glow. */
-export function pointMaterial(u: SliceUniforms, { strength = u.uGlowStrength.value, tint = u.uGlowMix.value, streak = false } = {}) {
+export function pointMaterial(u: SliceUniforms, { strength = u.uGlowStrength.value, tint = u.uGlowMix.value } = {}) {
   return new THREE.ShaderMaterial({
     vertexShader: pointVertex, fragmentShader: pointFragment,
-    uniforms: { ...u, uGlowStrength: { value: strength }, uGlowMix: { value: tint }, uStreak: { value: streak ? 1 : 0 } },
+    uniforms: { ...u, uGlowStrength: { value: strength }, uGlowMix: { value: tint } },
     // additive with no depth writes: overlapping points glow, the meshes still hide what is behind them
+    blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
+  })
+}
+
+export function threadMaterial(u: SliceUniforms) {
+  return new THREE.ShaderMaterial({
+    vertexShader: threadVertex, fragmentShader: threadFragment,
+    uniforms: { ...u, uGlowStrength: { value: 0.24 } },
     blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
   })
 }

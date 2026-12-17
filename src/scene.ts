@@ -3,7 +3,7 @@ import { alongNormal, dot, embed, makeSlice, offset, reach } from './slice4d'
 import type { Angles, Event4, Vec3, Vec4 } from './slice4d'
 import { clampToPrism } from './world'
 import type { World } from './world'
-import { FOG, SPOT, bulletMaterial, haloSprite, meshMaterial, pointMaterial, runsOf, sliceUniforms } from './shader'
+import { FOG, SPOT, bulletMaterial, haloSprite, meshMaterial, pointMaterial, runsOf, sliceUniforms, threadMaterial } from './shader'
 import { createMinimap } from './minimap'
 
 // ───────────────────────── config ─────────────────────────
@@ -62,10 +62,14 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
     city.add(mesh)
   }
   // the glowing buildings go on top of the meshes (additive, no depth writes)
-  const cloud = new THREE.Points(world.points, pointMaterial(uniforms, { streak: true }))
+  const cloud = new THREE.Points(world.points, pointMaterial(uniforms))
   cloud.frustumCulled = false
   cloud.renderOrder = 1
   city.add(cloud)
+  const threads = new THREE.LineSegments(world.threads, threadMaterial(uniforms))
+  threads.frustumCulled = false
+  threads.renderOrder = 1
+  city.add(threads)
   // the ground: the same kind of point, plain grey and fainter, so it stays airy
   const groundCloud = new THREE.Points(world.ground, pointMaterial(uniforms, { strength: 0.055, tint: 0 }))
   groundCloud.frustumCulled = false
