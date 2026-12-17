@@ -25,6 +25,8 @@ const GROUND = new Set(['Road', 'BankSide', 'LukaHouseSide', 'SouthSide'])
 const GROUND_GAP = 0.06
 const GROUND_GAP_FAR = 0.12
 const GROUND_NEAR_M = 9
+/** How far the ground is carried on past the edges modelled in Blender, metres. Only the outer edges move. */
+const GROUND_EXTEND = 60
 const GROUND_GREY = 0x8c8c8c
 /** Walls are drawn as unbroken vertical threads: their spacing near and far (far must be a multiple of near). */
 const THREAD_GAP = 0.045
@@ -313,6 +315,13 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
     gc.push(grey.r, grey.g, grey.b, grey.r, grey.g, grey.b)
   }
   const all = slabs.reduce((u, b) => u.union(b), new THREE.Box3())
+  // carry the slabs' outer edges further out; the inner edges stay, so the streets keep their width
+  const outer = all.clone()
+  for (const b of slabs) for (const k of ['x', 'z'] as const) {
+    if (b.min[k] < outer.min[k] + 0.5) b.min[k] = outer.min[k] - GROUND_EXTEND
+    if (b.max[k] > outer.max[k] - 0.5) b.max[k] = outer.max[k] + GROUND_EXTEND
+  }
+  all.expandByVector(new THREE.Vector3(GROUND_EXTEND, 0, GROUND_EXTEND))
   const raised = slabs.filter((b) => b.max.y > 0.05)
   const topAt = (x: number, z: number) =>
     raised.reduce((y, b) => (x >= b.min.x && x <= b.max.x && z >= b.min.z && z <= b.max.z ? Math.max(y, b.max.y) : y), 0)
@@ -326,10 +335,11 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
       start = null
     }
     for (let z = all.min.z; z < all.max.z; z += STEP) {
-      // far from the walkable space only every other lane is kept
-      const wanted = lane % (GROUND_GAP_FAR / GROUND_GAP) === 0 || fromSpace(x, z + STEP / 2) < GROUND_NEAR_M
+      // away from the walkable space only every other lane is kept, and far out only every eighth
+      const d = fromSpace(x, z + STEP / 2), far = d > 35
+      const wanted = d < GROUND_NEAR_M || lane % (far ? 8 : GROUND_GAP_FAR / GROUND_GAP) === 0
       const top = wanted ? topAt(x, z + STEP / 2) : 0
-      if (!wanted || (start !== null && (top !== y || z - start >= THREAD_PIECE - 1e-6))) flush()
+      if (!wanted || (start !== null && (top !== y || z - start >= (far ? 4 : THREAD_PIECE) - 1e-6))) flush()
       if (wanted) {
         if (start === null) { start = z; y = top }
         end = Math.min(all.max.z, z + STEP)

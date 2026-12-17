@@ -309,6 +309,8 @@ void main() {
   vec3 tangent = far ? mv.xyz - other : other - mv.xyz;
   vec3 across = cross(tangent, mv.xyz);
   float width = max(uThreadWidth * 0.6, 1.2 * max(-mv.z, 0.05) / uPxScale);   // metres, at least a pixel or so
+  // a thread widened to stay visible gives that much less light, or the far ground piles up into white
+  vSheen *= clamp(uThreadWidth * 0.6 / width, 0.12, 1.0);
   if (dot(across, across) > 1e-12) mv.xyz += normalize(across) * position.x * width * 0.5;
   vDist = -mv.z;
   gl_Position = projectionMatrix * mv;
