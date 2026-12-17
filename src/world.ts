@@ -26,12 +26,14 @@ const GROUND_STEP = 0.055
 const GROUND_STEP_FAR = 0.11
 const GROUND_NEAR_M = 9
 const GROUND_GREY = 0x8c8c8c
+/** Building points on walls are pulled into vertical threads this far apart, metres. */
+const THREAD = 0.07
 /** Vehicles, the robot and the armoured police get a metallic finish. */
 const METAL = /^(GangCar|Police|tripo_node_(29226139|0a0c0cba|bad52f02|c92a30f6))/
 /** Building points per square metre: near the walkable space, and far from it (all scaled to fit POINTS_MAX). */
-const POINTS_NEAR = 55
-const POINTS_FAR = 28
-const POINTS_MAX = 3_200_000
+const POINTS_NEAR = 34
+const POINTS_FAR = 17
+const POINTS_MAX = 1_400_000
 /**
  * Longest triangle edge allowed, metres. The slice bends space, but a triangle is drawn flat between its
  * corners, so big ones (the road is two triangles 134 m across) must be cut up to bend and tear correctly.
@@ -212,7 +214,9 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
         const o = (y * px.w + x) * 4
         col.setRGB(px.data[o] / 255, px.data[o + 1] / 255, px.data[o + 2] / 255, THREE.SRGBColorSpace)
       } else col.set(0xb8bcc4)
-      P.push(sp.x, sp.y, sp.z); C.push(col.r, col.g, col.b); S.push(0.3 / Math.sqrt(density * scaleDown))
+      // on walls, line the points up into vertical threads (they move by a few centimetres at most)
+      if (Math.abs(sn.y) < 0.7) { sp.x = (Math.floor(sp.x / THREAD) + 0.5) * THREAD; sp.z = (Math.floor(sp.z / THREAD) + 0.5) * THREAD }
+      P.push(sp.x, sp.y, sp.z); C.push(col.r, col.g, col.b); S.push(0.24 / Math.sqrt(density * scaleDown))
     }
   })
   const cloudGeometry = (p: number[], c: number[], s: number[]) => {
@@ -228,7 +232,7 @@ export async function loadWorld(onProgress?: (f: number) => void): Promise<World
   const gp: number[] = [], gc: number[] = [], gs: number[] = []
   const grey = new THREE.Color(GROUND_GREY)
   const groundPoint = (x: number, y: number, z: number, step: number) => {
-    gp.push(x, y, z); gc.push(grey.r, grey.g, grey.b); gs.push(step * 0.5)
+    gp.push(x, y, z); gc.push(grey.r, grey.g, grey.b); gs.push(step * 0.72)
   }
   const all = slabs.reduce((u, b) => u.union(b), new THREE.Box3())
   const raised = slabs.filter((b) => b.max.y > 0.05)

@@ -62,12 +62,12 @@ export function createScene(world: World, canvas: HTMLCanvasElement, stage: HTML
     city.add(mesh)
   }
   // the glowing buildings go on top of the meshes (additive, no depth writes)
-  const cloud = new THREE.Points(world.points, pointMaterial(uniforms))
+  const cloud = new THREE.Points(world.points, pointMaterial(uniforms, { streak: true }))
   cloud.frustumCulled = false
   cloud.renderOrder = 1
   city.add(cloud)
   // the ground: the same kind of point, plain grey and fainter, so it stays airy
-  const groundCloud = new THREE.Points(world.ground, pointMaterial(uniforms, 0.075, 0))
+  const groundCloud = new THREE.Points(world.ground, pointMaterial(uniforms, { strength: 0.055, tint: 0 }))
   groundCloud.frustumCulled = false
   groundCloud.renderOrder = 1
   city.add(groundCloud)
